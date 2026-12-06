@@ -1,0 +1,6 @@
+# crontab -e   (ajuste o caminho do projeto e do python)
+# Rotina diária às 08:10: atualiza status, gera recorrentes, sincroniza Meu Pluggy e envia alertas novos.
+10 8 * * * cd /home/SEU_USUARIO/financas-openfinance && /usr/bin/python3 -m financas rotina >> logs/rotina.log 2>&1
+
+# Opcional: segundo disparo no fim da tarde, só para vencimentos (sem sync)
+40 17 * * * cd /home/SEU_USUARIO/financas-openfinance && /usr/bin/python3 -m financas rotina --sem-sync >> logs/rotina.log 2>&1

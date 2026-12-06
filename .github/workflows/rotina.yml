@@ -1,0 +1,43 @@
+# Rotina diária gratuita no GitHub Actions.
+# Requer banco na nuvem (Neon ou Supabase): o runner é descartado a cada execução, então SQLite local não persiste.
+# Cadastre as variáveis em Settings > Secrets and variables > Actions > Secrets.
+name: rotina-financeira
+
+on:
+  schedule:
+    - cron: "17 11 * * *"   # 08:17 em Brasília (o cron do Actions é UTC; evite minuto 0, que atrasa)
+  workflow_dispatch: {}      # botão "Run workflow" para testar
+
+jobs:
+  rotina:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "psycopg[binary]>=3.1"
+      - name: Executar rotina
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          PLUGGY_CLIENT_ID: ${{ secrets.PLUGGY_CLIENT_ID }}
+          PLUGGY_CLIENT_SECRET: ${{ secrets.PLUGGY_CLIENT_SECRET }}
+          PLUGGY_ITEM_IDS: ${{ secrets.PLUGGY_ITEM_IDS }}
+          NOTIF_CANAIS: ${{ vars.NOTIF_CANAIS || 'email' }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_SEGURANCA: ${{ secrets.SMTP_SEGURANCA }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          WHATSAPP_PROVIDER: ${{ vars.WHATSAPP_PROVIDER || 'none' }}
+          WHATSAPP_TO: ${{ secrets.WHATSAPP_TO }}
+          CALLMEBOT_APIKEY: ${{ secrets.CALLMEBOT_APIKEY }}
+          EVOLUTION_API_URL: ${{ secrets.EVOLUTION_API_URL }}
+          EVOLUTION_API_KEY: ${{ secrets.EVOLUTION_API_KEY }}
+          EVOLUTION_INSTANCE: ${{ secrets.EVOLUTION_INSTANCE }}
+          WHATSAPP_WEBHOOK_URL: ${{ secrets.WHATSAPP_WEBHOOK_URL }}
+          WHATSAPP_WEBHOOK_TOKEN: ${{ secrets.WHATSAPP_WEBHOOK_TOKEN }}
+        run: python -m financas rotina

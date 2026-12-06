@@ -1,0 +1,56 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Assinatura: usa o keystore próprio se o workflow fornecer (secrets), senão o app/financas-debug.keystore
+// versionado no repositório — assim cada novo APK instala por cima do anterior.
+def ksPath = System.getenv('KEYSTORE_PATH')
+
+android {
+    namespace 'br.pessoal.financas'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'br.pessoal.financas'
+        minSdk 26
+        targetSdk 34
+        versionCode Integer.parseInt(System.getenv('VERSION_CODE') ?: '1')
+        versionName "1.1." + (System.getenv('VERSION_CODE') ?: '0')
+    }
+
+    signingConfigs {
+        fixo {
+            storeFile file('financas-debug.keystore')
+            storePassword 'android'
+            keyAlias 'financas'
+            keyPassword 'android'
+        }
+        if (ksPath) {
+            proprio {
+                storeFile file(ksPath)
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias System.getenv('KEY_ALIAS')
+                keyPassword System.getenv('KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.fixo
+        }
+        release {
+            minifyEnabled false
+            signingConfig ksPath ? signingConfigs.proprio : signingConfigs.fixo
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+}

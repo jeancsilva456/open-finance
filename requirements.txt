@@ -1,0 +1,11 @@
+# O núcleo usa só a biblioteca padrão do Python 3.10+ (SQLite, SMTP, HTTP).
+# Instale apenas o driver do banco que for usar:
+
+# PostgreSQL (Supabase / Neon / local):
+# psycopg[binary]>=3.1
+
+# MySQL / MariaDB:
+# pymysql>=1.1
+
+# Windows sem base de fusos horários:
+# tzdata
