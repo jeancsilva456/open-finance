@@ -115,7 +115,7 @@ async function carregar() {
   const c = E.comp, hoje = hojeISO(), lim = iso(new Date(Date.now() + DIAS_VENC * 864e5));
   document.body.classList.add("carregando");
   try {
-    const [receb, dividas, faturas, contas, gastos, vencD, vencF, historico] = await Promise.all([
+    const [receb, dividas, faturas, contas, gastos, vencD, vencF, historico, logSync] = await Promise.all([
       sb.get("recebimentos", `competencia=eq.${c}&order=data_prevista.asc.nullslast`),
       sb.get("dividas_compromissos", `competencia=eq.${c}&order=data_vencimento.asc`),
       sb.get("faturas_cartao", `competencia=eq.${c}&select=*,contas_conectadas(nome,instituicao)&order=data_vencimento.asc`),
@@ -124,8 +124,9 @@ async function carregar() {
       sb.get("dividas_compromissos", `status=eq.pendente&data_vencimento=gte.${hoje}&data_vencimento=lte.${lim}&order=data_vencimento.asc`),
       sb.get("faturas_cartao", `status=in.(aberta,fechada)&data_vencimento=gte.${hoje}&data_vencimento=lte.${lim}&select=*,contas_conectadas(nome,instituicao)`),
       sb.get("historico_alertas", `order=enviado_em.desc&limit=30`),
+      sb.get("sync_log", `modo=eq.sync&order=id.desc&limit=1`).catch(() => []),
     ]);
-    E.d = { receb, dividas, faturas, contas, gastos, vencD, vencF, historico };
+    E.d = { receb, dividas, faturas, contas, gastos, vencD, vencF, historico, sync: logSync[0] || null };
     const syncs = contas.map((x) => x.ultima_sincronizacao).filter(Boolean).sort();
     $("#sync-info").textContent = syncs.length ? `sincronizado ${dataBR(syncs.at(-1))} ${syncs.at(-1).slice(11, 16)}` : "";
     render();
@@ -311,7 +312,17 @@ function rAlertas(el) {
   const venc = vencimentos(), saldo = saldoConta(), total = venc.reduce((s, i) => s + i.valor, 0);
   const atras = E.d.dividas.filter((d) => statusEfetivo(d.status, d.data_vencimento) === "atrasado");
   const nomes = { DEFICIT: "🚨 Déficit", LIMITE_85: "⚠️ Comprometimento alto", VENCIMENTO_PROXIMO: "📅 Vencimento" };
+  const s = E.d.sync;
+  const stTxt = !s ? "Nenhuma sincronização ainda." : s.status === "rodando" ? "Sincronizando agora…"
+    : `${s.status === "ok" ? "✔ Concluída" : s.status === "parcial" ? "⚠ Concluída com avisos" : "✖ Falhou"} em ${dataBR(s.finalizado_em || s.iniciado_em)} ${new Date(s.finalizado_em || s.iniciado_em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
+  const avisos = s?.resumo?.erro ? [s.resumo.erro] : (s?.resumo?.avisos || []);
   el.innerHTML = `
+    <div class="card"><h2>Bancos (Open Finance)</h2>
+      <div class="det">${esc(stTxt)}${s?.resumo?.contas ? ` · ${s.resumo.contas} contas, ${s.resumo.transacoes_cartao} transações` : ""}</div>
+      ${avisos.length ? `<div class="aviso ${s.status === "erro" ? "crit" : "alerta"}">${avisos.slice(0, 4).map(esc).join("<br>")}</div>` : ""}
+      <button class="btn primario" id="sincronizar">Sincronizar bancos agora</button>
+      <p class="mini" style="margin:8px 0 0">Automático todo dia às 07h55.</p>
+    </div>
     <div class="card"><h2>Vencendo em até ${DIAS_VENC} dias</h2>
       ${venc.length ? `<div class="grade2" style="margin-bottom:8px"><div class="mini">Total<b class="num">${brl(total)}</b></div>
       <div class="mini">Saldo em conta<b class="num ${saldo != null && saldo < total ? "crit" : ""}">${saldo != null ? brl(saldo) : "—"}</b></div></div>` : ""}
@@ -463,6 +474,22 @@ document.addEventListener("submit", async (ev) => {
   } catch (e) { if (e.message !== "401") toast(e.message); }
   finally { btn.disabled = false; }
 });
+
+async function sincronizarAgora(btn) {
+  btn.disabled = true; btn.textContent = "Sincronizando… (até 2 min)";
+  try {
+    await sb.garantirToken();
+    const { url, key } = sb.cfg();
+    const r = await fetch(`${url}/functions/v1/sync-pluggy`, {
+      method: "POST", headers: { apikey: key, Authorization: `Bearer ${sb.sessao.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ modo: "sync" }),
+    });
+    const j = await r.json().catch(() => ({}));
+    toast(j.status === "ok" ? "Bancos sincronizados ✔" : j.status === "parcial" ? "Sincronizado com avisos" : (j.resumo?.erro || j.erro || `Erro ${r.status}`));
+  } catch (e) { if (e.message !== "401") toast(e.message); }
+  await carregar();
+}
+document.addEventListener("click", (ev) => { const b = ev.target.closest("#sincronizar"); if (b) sincronizarAgora(b); });
 
 $("#mes-ant").onclick = () => { E.comp = addMeses(E.comp + "-01", -1).slice(0, 7); carregar(); };
 $("#mes-prox").onclick = () => { E.comp = addMeses(E.comp + "-01", 1).slice(0, 7); carregar(); };

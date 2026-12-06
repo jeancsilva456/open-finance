@@ -269,6 +269,16 @@ Os arquivos de `android/app/src/main/assets/www/` também funcionam num navegado
 
 ---
 
+## 8.4 Sincronização dentro do Supabase (modo atual)
+
+A sincronização diária roda no próprio Supabase, sem GitHub Actions nem senha do banco:
+- `supabase/functions/sync-pluggy`: Edge Function (port de `financas/sync.py`) com contas, limites, faturas e transações.
+- `pg_cron`: `rotina-diaria` (00h10), `pluggy-atualizar` (07h20) e `pluggy-sync` (07h55), horário de Brasília.
+- Secrets em **Edge Functions → Secrets**: `PLUGGY_CLIENT_ID`, `PLUGGY_CLIENT_SECRET`, `PLUGGY_ITEM_IDS`.
+- Histórico em `sync_log`; o app mostra a última execução e tem o botão **Sincronizar bancos agora**.
+
+---
+
 ## 9. Limitações conhecidas
 - Compras parceladas no cartão: só entram as parcelas que a Pluggy já reporta; parcelas futuras não são projetadas.
 - Boletos pagos pela conta corrente não dão baixa automática nas dívidas manuais: use `pagar divida ID`.

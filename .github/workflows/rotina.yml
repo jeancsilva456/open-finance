@@ -3,10 +3,12 @@
 # Cadastre as variáveis em Settings > Secrets and variables > Actions > Secrets.
 name: rotina-financeira
 
+# Desativado por padrão: a sincronização diária agora roda no Supabase (supabase/functions/sync-pluggy + pg_cron).
+# Para usar a rotina Python aqui, cadastre os secrets e descomente o schedule.
 on:
-  schedule:
-    - cron: "17 11 * * *"   # 08:17 em Brasília (o cron do Actions é UTC; evite minuto 0, que atrasa)
-  workflow_dispatch: {}      # botão "Run workflow" para testar
+  # schedule:
+  #   - cron: "17 11 * * *"   # 08:17 em Brasília
+  workflow_dispatch: {}
 
 jobs:
   rotina:
