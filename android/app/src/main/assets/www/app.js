@@ -108,6 +108,13 @@ const E = {
   aba: "painel",
   segContas: "dividas",
   segLancar: "divida",
+  periodo: "mes",        // anteriores | mes | futuros (aba Dívidas)
+  soPend: false,         // só pendentes
+  cartaoSel: null,       // id do cartão aberto na aba Cartões
+  segCartao: "faturas",  // faturas | parcelados
+  faturaAberta: null,
+  txFatura: {},          // compras por fatura (carregadas sob demanda)
+  todas: null,           // dívidas/faturas de todos os meses + compras parceladas
   d: null, // dados carregados
 };
 
@@ -127,6 +134,7 @@ async function carregar() {
       sb.get("sync_log", `modo=eq.sync&order=id.desc&limit=1`).catch(() => []),
     ]);
     E.d = { receb, dividas, faturas, contas, gastos, vencD, vencF, historico, sync: logSync[0] || null };
+    await carregarTodas();
     const syncs = contas.map((x) => x.ultima_sincronizacao).filter(Boolean).sort();
     $("#sync-info").textContent = syncs.length ? `sincronizado ${dataBR(syncs.at(-1))} ${syncs.at(-1).slice(11, 16)}` : "";
     render();
@@ -135,6 +143,17 @@ async function carregar() {
   } finally {
     document.body.classList.remove("carregando");
   }
+}
+
+async function carregarTodas() {
+  const [dividas, faturas, parc] = await Promise.all([
+    sb.get("dividas_compromissos", "order=data_vencimento.asc"),
+    sb.get("faturas_cartao", "select=*,contas_conectadas(nome,instituicao)&order=data_vencimento.asc"),
+    sb.get("transacoes_cartao", "select=id,estabelecimento,valor,parcela_atual,total_parcelas,data_compra,categoria," +
+      "fatura_id,faturas_cartao!inner(conta_id,competencia)&total_parcelas=gt.1&limit=5000"),
+  ]);
+  E.todas = { dividas, faturas, parc };
+  E.txFatura = {};
 }
 
 /* ------------------------------------------------------------------ cálculos */
@@ -170,6 +189,77 @@ const saldoConta = () => {
 };
 const quando = (d) => (d === 0 ? "hoje" : d === 1 ? "amanhã" : d < 0 ? `há ${-d} d` : `em ${d} dias`);
 const statusEfetivo = (st, data) => (st === "pendente" && data < hojeISO() ? "atrasado" : st);
+
+const nomeCartao = (c) => String(c?.nome || c?.instituicao || "Cartão").trim();
+const chaveTxt = (s) => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
+const compCurta = (c) => `${MESES[+c.slice(5, 7) - 1].slice(0, 3)}/${c.slice(2, 4)}`;
+function diaNoMes(comp, dia) {
+  const ultimo = new Date(+comp.slice(0, 4), +comp.slice(5, 7), 0).getDate();
+  return `${comp}-${String(Math.min(+dia || 10, ultimo)).padStart(2, "0")}`;
+}
+
+/** Compras parceladas agrupadas (cada parcela vem como uma transação; fica a mais recente). */
+function parcelamentos(contaId = null) {
+  const g = new Map(), hojeComp = hojeISO().slice(0, 7);
+  for (const t of E.todas?.parc || []) {
+    const f = t.faturas_cartao || {};
+    if (contaId != null && f.conta_id !== contaId) continue;
+    if (num(t.valor) <= 0 || !t.parcela_atual) continue;
+    const k = [f.conta_id, chaveTxt(t.estabelecimento), t.total_parcelas, num(t.valor).toFixed(2)].join("|");
+    const a = g.get(k);
+    if (!a || t.parcela_atual > a.parcela_atual) g.set(k, { ...t, conta_id: f.conta_id, comp: f.competencia });
+  }
+  return [...g.values()].map((p) => {
+    const restantes = Math.max(0, p.total_parcelas - p.parcela_atual);
+    return { ...p, restantes, saldo: cent(restantes * num(p.valor)), fim: addMeses(p.comp + "-01", restantes).slice(0, 7) };
+  }).filter((p) => p.restantes > 0 || p.comp >= hojeComp).sort((a, b) => b.saldo - a.saldo || b.valor - a.valor);
+}
+
+/** Parcelas que ainda vão cair em faturas que o banco ainda não informou (projeção). */
+function projecoes() {
+  const ult = {};
+  for (const f of E.todas?.faturas || []) {
+    const u = ult[f.conta_id];
+    if (!u || f.competencia > u.comp) {
+      ult[f.conta_id] = { comp: f.competencia, dia: (f.data_vencimento || "").slice(8, 10), nome: nomeCartao(f.contas_conectadas) };
+    }
+  }
+  const out = {};
+  for (const p of parcelamentos()) {
+    const u = ult[p.conta_id];
+    if (!u) continue;
+    for (let k = 1; k <= p.restantes; k++) {
+      const c = addMeses(p.comp + "-01", k).slice(0, 7);
+      if (c <= u.comp) continue;
+      const key = `${p.conta_id}|${c}`;
+      out[key] ||= { tipo: "projecao", id: key, conta_id: p.conta_id, nome: `Parcelas futuras · ${u.nome}`, comp: c,
+        venc: diaNoMes(c, u.dia), valor: 0, status: "previsto", itens: [] };
+      out[key].valor = cent(out[key].valor + num(p.valor));
+      out[key].itens.push(p);
+    }
+  }
+  return Object.values(out);
+}
+
+const difMeses = (a, b) => (+b.slice(0, 4) - +a.slice(0, 4)) * 12 + (+b.slice(5, 7) - +a.slice(5, 7));
+const ehPago = (st) => st === "pago" || st === "paga";
+function linhasDividas() {
+  const T = E.todas || { faturas: [], dividas: [] };
+  const rows = [
+    ...T.faturas.filter((f) => num(f.valor_total) > 0).map((f) => ({
+      tipo: "fatura", id: f.id, nome: `Fatura ${nomeCartao(f.contas_conectadas)}`, comp: f.competencia,
+      venc: f.data_vencimento, valor: num(f.valor_total), status: f.status })),
+    ...T.dividas.map((d) => ({
+      tipo: "divida", id: d.id, nome: d.descricao + (d.total_parcelas ? ` (${d.parcela_atual}/${d.total_parcelas})` : ""),
+      extra: d.credor || (d.recorrente ? "recorrente" : ""), comp: d.competencia, venc: d.data_vencimento,
+      valor: num(d.valor), status: statusEfetivo(d.status, d.data_vencimento), juros: num(d.taxa_juros_mensal) })),
+    ...projecoes(),
+  ];
+  const c = E.comp;
+  const noPeriodo = (r) => (E.periodo === "mes" ? r.comp === c : E.periodo === "anteriores" ? r.comp < c : r.comp > c);
+  return rows.filter(noPeriodo).filter((r) => !E.soPend || !ehPago(r.status))
+    .sort((a, b) => (a.venc || "").localeCompare(b.venc || "") || b.valor - a.valor);
+}
 
 /* ------------------------------------------------------------------ telas */
 function render() {
@@ -233,6 +323,7 @@ function listaVenc(itens) {
 }
 
 function rCartoes(el) {
+  if (E.cartaoSel != null) return rCartaoDetalhe(el);
   const cs = cartoes();
   if (!cs.length) { el.innerHTML = `<div class="card vazio">Nenhum cartão sincronizado ainda. Rode o sync do Meu Pluggy.</div>`; return; }
   el.innerHTML = cs.map((c) => {
@@ -254,36 +345,144 @@ function rCartoes(el) {
         <div class="det">vence ${dataBR(f.data_vencimento)} · <span class="pill ${f.status}">${f.status}</span></div></div>
         <div class="dir"><div class="v num">${brl(f.valor_total)}</div>
         ${f.status !== "paga" ? `<button class="acao" data-pagar="fatura:${f.id}">Pagar</button>` : ""}</div></li>`).join("")}</ul>
-      <button class="acao" data-limite="${c.id}">Ajustar limite manualmente</button>
+      <div class="acoes"><button class="acao" data-cartao="${c.id}">Faturas e parcelamentos ›</button>
+      <button class="acao" data-limite="${c.id}">Ajustar limite</button></div>
     </div>`;
   }).join("");
+}
+
+function rCartaoDetalhe(el) {
+  const c = cartoes().find((x) => x.id === E.cartaoSel);
+  if (!c) { E.cartaoSel = null; return rCartoes(el); }
+  const fats = (E.todas?.faturas || []).filter((f) => f.conta_id === c.id).sort((a, b) => b.competencia.localeCompare(a.competencia));
+  const parcs = parcelamentos(c.id);
+  const comprometido = parcs.reduce((s, p) => s + p.saldo, 0);
+  const seg = E.segCartao;
+  let corpo = "";
+  if (seg === "faturas") {
+    corpo = fats.length ? `<ul class="lista">${fats.map((f) => {
+      const aberta = E.faturaAberta === f.id, txs = E.txFatura[f.id];
+      return `<li class="item fatura-item" data-fatura="${f.id}"><div class="meio"><div class="tit">${compTitulo(f.competencia)}</div>
+          <div class="det">vence ${dataBR(f.data_vencimento)} · <span class="pill ${f.status}">${f.status}</span></div></div>
+          <div class="dir"><div class="v num">${brl(f.valor_total)}</div><div class="det">${aberta ? "▲" : "▼"} compras</div></div></li>
+        ${aberta ? `<li class="compras">${!txs ? `<div class="vazio">Carregando…</div>` : !txs.length ? `<div class="vazio">Sem compras registradas.</div>`
+          : txs.map((t) => `<div class="compra"><div class="meio"><div class="tit">${esc(t.estabelecimento)}</div>
+              <div class="det">${dataBR(t.data_compra)} · ${esc(t.categoria || "")}${t.total_parcelas > 1 ? ` · <span class="pill parc">${t.parcela_atual}/${t.total_parcelas}</span>` : ""}</div></div>
+              <div class="v num ${num(t.valor) < 0 ? "pos" : ""}">${brl(t.valor)}</div></div>`).join("")}
+          ${f.status !== "paga" ? `<button class="acao" data-pagar="fatura:${f.id}">Marcar fatura como paga</button>` : ""}</li>` : ""}`;
+    }).join("")}</ul>` : `<div class="vazio">Nenhuma fatura sincronizada.</div>`;
+  } else {
+    corpo = `<div class="grade2" style="margin-bottom:6px"><div class="mini">Parcelamentos ativos<b class="num">${parcs.filter((p) => p.restantes > 0).length}</b></div>
+      <div class="mini">Ainda a pagar<b class="num crit">${brl(comprometido)}</b></div></div>
+      ${parcs.length ? `<ul class="lista">${parcs.map((p) => `
+        <li class="item"><div class="meio"><div class="tit">${esc(p.estabelecimento)}</div>
+          <div class="det"><span class="pill parc">${p.parcela_atual}/${p.total_parcelas}</span> · ${brl(p.valor)}/mês · compra ${dataBR(p.data_compra)}</div>
+          ${barra(p.parcela_atual / p.total_parcelas)}
+          <div class="det">${p.restantes ? `faltam ${p.restantes} · termina em ${compCurta(p.fim)}` : "última parcela nesta fatura"}</div></div>
+          <div class="dir"><div class="v num">${brl(p.saldo)}</div><div class="det">restante</div></div></li>`).join("")}</ul>`
+        : `<div class="vazio">Nenhuma compra parcelada encontrada${fats.length ? "" : " (sincronize o cartão)"}.</div>`}
+      <p class="mini">O banco informa as parcelas de cada fatura; compras muito antigas podem não aparecer.</p>`;
+  }
+  el.innerHTML = `<button class="voltar" data-voltar>‹ Cartões</button>
+    <div class="card"><h2>${esc(c.nomeExib)}</h2>
+      ${c.total != null ? `<div class="grade3"><div class="mini">Disponível<b class="num">${brl(c.disp)}</b></div>
+        <div class="mini">Usado<b class="num">${brl(c.usado)}</b></div><div class="mini">Limite<b class="num">${brl(c.total)}</b></div></div>
+        ${barra(c.uso, LIMIAR_CARTAO)}` : ""}</div>
+    <div class="seg"><button data-segcartao="faturas" class="${seg === "faturas" ? "ativo" : ""}">Faturas</button>
+      <button data-segcartao="parcelados" class="${seg === "parcelados" ? "ativo" : ""}">Parcelados (${parcs.filter((p) => p.restantes > 0).length})</button></div>
+    <div class="card">${corpo}</div>`;
+}
+
+async function abrirFatura(id) {
+  E.faturaAberta = E.faturaAberta === id ? null : id;
+  render();
+  if (E.faturaAberta && !E.txFatura[id]) {
+    try { E.txFatura[id] = await sb.get("transacoes_cartao", `fatura_id=eq.${id}&order=data_compra.desc&limit=1000`); }
+    catch (e) { E.txFatura[id] = []; if (e.message !== "401") toast(e.message); }
+    render();
+  }
+}
+
+function detalheLinha(tipo, id) {
+  if (tipo === "projecao") {
+    const r = linhasDividas().find((x) => x.tipo === "projecao" && x.id === id) || projecoes().find((x) => x.id === id);
+    if (!r) return;
+    abrirFolha(`<h3>${esc(r.nome)}</h3><p class="sub">${compTitulo(r.comp)} · estimado ${brl(r.valor)}</p>
+      <ul class="lista">${r.itens.map((p) => `<li class="item"><div class="meio"><div class="tit">${esc(p.estabelecimento)}</div>
+      <div class="det">parcela ${p.parcela_atual + difMeses(p.comp, r.comp)} de ${p.total_parcelas}</div></div>
+      <div class="dir"><div class="v num">${brl(p.valor)}</div></div></li>`).join("")}</ul>
+      <button class="btn" data-fechar>Fechar</button>`);
+    return;
+  }
+  if (tipo === "fatura") {
+    const f = (E.todas?.faturas || []).find((x) => String(x.id) === String(id));
+    if (f && f.status !== "paga") return pedirPagamento("fatura", id);
+    if (f) { E.cartaoSel = f.conta_id; E.segCartao = "faturas"; location.hash = "#cartoes"; abrirFatura(f.id); }
+    return;
+  }
+  const d = (E.todas?.dividas || []).find((x) => String(x.id) === String(id));
+  if (!d) return;
+  if (!ehPago(d.status)) return pedirPagamento("divida", id);
+  pedirEdicao("divida", id);
 }
 
 function rContas(el) {
   const seg = E.segContas;
   const cab = `<div class="seg"><button data-seg="dividas" class="${seg === "dividas" ? "ativo" : ""}">Dívidas</button>
     <button data-seg="recebimentos" class="${seg === "recebimentos" ? "ativo" : ""}">Recebimentos</button></div>`;
-  if (seg === "dividas") {
-    const ds = [...E.d.dividas].sort((a, b) => (a.status === "pago") - (b.status === "pago") || a.data_vencimento.localeCompare(b.data_vencimento));
-    const pend = ds.filter((d) => d.status !== "pago").reduce((s, d) => s + num(d.valor), 0);
-    el.innerHTML = cab + `<div class="card"><h2>A pagar: ${brl(pend)}</h2>${ds.length ? `<ul class="lista">${ds.map((d) => {
-      const st = statusEfetivo(d.status, d.data_vencimento), j = num(d.taxa_juros_mensal);
-      return `<li class="item"><div class="meio" data-editar="divida:${d.id}"><div class="tit">${esc(d.descricao)}</div>
-        <div class="det">${dataBR(d.data_vencimento)}${d.total_parcelas ? ` · ${d.parcela_atual}/${d.total_parcelas}` : ""}${j ? ` · <b class="${j >= 5 ? "crit" : ""}">${j.toFixed(2).replace(".", ",")}% a.m.</b>` : ""}
-        · <span class="pill ${st}">${st}</span></div></div>
-        <div class="dir"><div class="v num">${brl(d.valor)}</div>
-        ${d.status !== "pago" ? `<button class="acao" data-pagar="divida:${d.id}">Pagar</button>` : ""}</div></li>`;
-    }).join("")}</ul>` : `<div class="vazio">Nenhuma dívida neste mês.</div>`}</div>`;
-  } else {
-    const rs = E.d.receb;
-    const falta = rs.filter((r) => r.status !== "recebido").reduce((s, r) => s + num(r.valor_previsto), 0);
-    el.innerHTML = cab + `<div class="card"><h2>A receber: ${brl(falta)}</h2>${rs.length ? `<ul class="lista">${rs.map((r) => `
-      <li class="item"><div class="meio" data-editar="recebimento:${r.id}"><div class="tit">${esc(r.descricao)}</div>
-      <div class="det">${dataBR(r.data_efetiva || r.data_prevista)} · ${esc(r.categoria || "")} · <span class="pill ${r.status}">${r.status}</span>${r.origem === "pluggy" ? " · banco" : ""}</div></div>
-      <div class="dir"><div class="v num">${brl(r.status === "recebido" && num(r.valor_recebido) ? r.valor_recebido : r.valor_previsto)}</div>
-      ${r.status !== "recebido" ? `<button class="acao" data-receber="${r.id}">Recebi</button>` : ""}</div></li>`).join("")}</ul>`
-      : `<div class="vazio">Nenhum recebimento neste mês.</div>`}</div>`;
+  if (seg === "dividas") { el.innerHTML = cab + htmlDividas(); return; }
+  const rs = E.d.receb;
+  const falta = rs.filter((r) => r.status !== "recebido").reduce((s, r) => s + num(r.valor_previsto), 0);
+  el.innerHTML = cab + `<div class="card"><h2>A receber em ${compTitulo(E.comp)}: ${brl(falta)}</h2>${rs.length ? `<ul class="lista">${rs.map((r) => `
+    <li class="item"><div class="meio" data-editar="recebimento:${r.id}"><div class="tit">${esc(r.descricao)}</div>
+    <div class="det">${dataBR(r.data_efetiva || r.data_prevista)} · ${esc(r.categoria || "")} · <span class="pill ${r.status}">${r.status}</span>${r.origem === "pluggy" ? " · banco" : ""}</div></div>
+    <div class="dir"><div class="v num">${brl(r.status === "recebido" && num(r.valor_recebido) ? r.valor_recebido : r.valor_previsto)}</div>
+    ${r.status !== "recebido" ? `<button class="acao" data-receber="${r.id}">Recebi</button>` : ""}</div></li>`).join("")}</ul>`
+    : `<div class="vazio">Nenhum recebimento neste mês.</div>`}</div>`;
+}
+
+function htmlDividas() {
+  const linhas = linhasDividas();
+  const total = linhas.reduce((s, r) => s + r.valor, 0);
+  const pago = linhas.filter((r) => ehPago(r.status)).reduce((s, r) => s + r.valor, 0);
+  const proj = linhas.filter((r) => r.tipo === "projecao").reduce((s, r) => s + r.valor, 0);
+  const mesTit = compTitulo(E.comp).replace(/^./, (x) => x.toUpperCase());
+  const rotulo = { anteriores: `Antes de ${compCurta(E.comp)}`, mes: mesTit, futuros: `Depois de ${compCurta(E.comp)}` }[E.periodo];
+  let html = `<div class="seg seg-mini">
+      <button data-periodo="anteriores" class="${E.periodo === "anteriores" ? "ativo" : ""}">‹ Anteriores</button>
+      <button data-periodo="mes" class="${E.periodo === "mes" ? "ativo" : ""}">${compCurta(E.comp)}</button>
+      <button data-periodo="futuros" class="${E.periodo === "futuros" ? "ativo" : ""}">Futuros ›</button></div>
+    <div class="card">
+      <div class="linha-topo"><h2>${esc(rotulo)}</h2>
+        <label class="chip"><input type="checkbox" data-sopend ${E.soPend ? "checked" : ""}> só pendentes</label></div>
+      <div class="grade3">
+        <div class="mini">Total<b class="num">${brl(total)}</b></div>
+        <div class="mini">Pago<b class="num pos">${brl(pago)}</b></div>
+        <div class="mini">Pendente<b class="num ${total - pago > 0 ? "crit" : ""}">${brl(total - pago)}</b></div>
+      </div>
+      ${proj > 0 ? `<p class="mini" style="margin:10px 0 0">Inclui ${brl(proj)} de parcelas futuras estimadas dos cartões.</p>` : ""}
+    </div>`;
+  if (!linhas.length) return html + `<div class="card vazio">Nada neste período.</div>`;
+  const grupos = new Map();
+  for (const r of linhas) { if (!grupos.has(r.comp)) grupos.set(r.comp, []); grupos.get(r.comp).push(r); }
+  const ordem = [...grupos.keys()].sort((a, b) => (E.periodo === "anteriores" ? b.localeCompare(a) : a.localeCompare(b)));
+  html += `<div class="card tabela">
+    <div class="tab-cab"><span>Dívida</span><span>Venc.</span><span>Valor</span></div>`;
+  for (const comp of ordem) {
+    const rs = grupos.get(comp);
+    const sub = rs.reduce((s, r) => s + r.valor, 0), subPend = rs.filter((r) => !ehPago(r.status)).reduce((s, r) => s + r.valor, 0);
+    if (E.periodo !== "mes") {
+      html += `<div class="tab-grupo"><span>${compTitulo(comp)}</span><span class="num">${brl(sub)}${subPend !== sub ? ` · pend. ${brl(subPend)}` : ""}</span></div>`;
+    }
+    html += rs.map((r) => `
+      <div class="tab-linha ${ehPago(r.status) ? "paga" : ""}" data-linha="${r.tipo}:${r.id}">
+        <div class="nome"><div class="tit">${esc(r.nome)}</div>
+          <div class="det">${r.tipo === "projecao" ? `<span class="pill">estimado</span>` : `<span class="pill ${r.status}">${r.status}</span>`}${r.extra ? ` ${esc(r.extra)}` : ""}${r.juros ? ` · <b class="${r.juros >= 5 ? "crit" : ""}">${r.juros.toFixed(2).replace(".", ",")}% a.m.</b>` : ""}</div></div>
+        <div class="venc num">${dataBR(r.venc).slice(0, 5)}</div>
+        <div class="valor num">${brl(r.valor)}</div>
+      </div>`).join("");
   }
+  return html + `<div class="tab-total"><span>Total</span><span class="num">${brl(total)}</span></div></div>`;
 }
 
 function rLancar(el) {
@@ -350,7 +549,8 @@ async function executar(fn, ok) {
 }
 
 function pedirPagamento(tipo, id) {
-  const lista = tipo === "fatura" ? [...E.d.faturas, ...E.d.vencF] : [...E.d.dividas, ...E.d.vencD];
+  const T = E.todas || { faturas: [], dividas: [] };
+  const lista = tipo === "fatura" ? [...E.d.faturas, ...E.d.vencF, ...T.faturas] : [...E.d.dividas, ...E.d.vencD, ...T.dividas];
   const it = lista.find((x) => String(x.id) === String(id)) || {};
   const nome = tipo === "fatura" ? "a fatura" : `"${esc(it.descricao || "")}"`;
   abrirFolha(`<h3>Marcar ${nome} como paga?</h3><p class="sub">${brl(tipo === "fatura" ? it.valor_total : it.valor)}</p>
@@ -384,7 +584,7 @@ function pedirLimite(id) {
 
 function pedirEdicao(tipo, id) {
   const tabela = tipo === "divida" ? "dividas_compromissos" : "recebimentos";
-  const x = (tipo === "divida" ? E.d.dividas : E.d.receb).find((y) => String(y.id) === String(id));
+  const x = (tipo === "divida" ? [...E.d.dividas, ...(E.todas?.dividas || [])] : E.d.receb).find((y) => String(y.id) === String(id));
   const campoValor = tipo === "divida" ? "valor" : "valor_previsto", campoData = tipo === "divida" ? "data_vencimento" : "data_prevista";
   abrirFolha(`<h3>Editar</h3>
     <label>Descrição<input id="e-desc" value="${esc(x.descricao)}"></label>
@@ -438,7 +638,9 @@ async function salvarLancamento(form) {
 
 /* ------------------------------------------------------------------ navegação e eventos */
 function irPara(aba) {
-  E.aba = ["painel", "cartoes", "contas", "lancar", "alertas"].includes(aba) ? aba : "painel";
+  const nova = ["painel", "cartoes", "contas", "lancar", "alertas"].includes(aba) ? aba : "painel";
+  if (nova !== E.aba && nova === "cartoes" && E.aba !== "contas") E.cartaoSel = null;
+  E.aba = nova;
   document.querySelectorAll("main > section").forEach((s) => (s.hidden = s.dataset.aba !== E.aba));
   document.querySelectorAll(".abas a").forEach((a) => a.classList.toggle("ativo", a.dataset.aba === E.aba));
   if (E.d) render();
@@ -447,8 +649,16 @@ function irPara(aba) {
 window.addEventListener("hashchange", () => irPara(location.hash.slice(1)));
 
 document.addEventListener("click", (ev) => {
-  const t = ev.target.closest("[data-pagar],[data-receber],[data-limite],[data-editar],[data-seg],[data-seglanc],[data-fechar],#sair");
+  const t = ev.target.closest("[data-pagar],[data-receber],[data-limite],[data-editar],[data-seg],[data-seglanc],[data-fechar],#sair," +
+    "[data-periodo],[data-sopend],[data-linha],[data-cartao],[data-voltar],[data-segcartao],[data-fatura]");
   if (!t) return;
+  if (t.dataset.periodo) { E.periodo = t.dataset.periodo; return render(); }
+  if (t.dataset.sopend !== undefined) { E.soPend = t.checked; return render(); }
+  if (t.dataset.linha) { const [tp, ...id] = t.dataset.linha.split(":"); return detalheLinha(tp, id.join(":")); }
+  if (t.dataset.cartao) { E.cartaoSel = +t.dataset.cartao; E.segCartao = "faturas"; E.faturaAberta = null; window.scrollTo(0, 0); return render(); }
+  if (t.dataset.voltar !== undefined) { E.cartaoSel = null; return render(); }
+  if (t.dataset.segcartao) { E.segCartao = t.dataset.segcartao; return render(); }
+  if (t.dataset.fatura) return abrirFatura(+t.dataset.fatura);
   if (t.dataset.fechar !== undefined) return fecharFolha();
   if (t.id === "sair") { sb.sair(); return mostrarLogin(); }
   if (t.dataset.pagar) { const [tp, id] = t.dataset.pagar.split(":"); return pedirPagamento(tp, id); }

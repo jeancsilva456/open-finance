@@ -1,0 +1,3 @@
+-- Tradução automática das categorias da Pluggy (aplicada no Supabase).
+-- Para adicionar/alterar: insert into public.categorias_traducao values ('nome em ingles minusculo','Categoria') on conflict (origem) do update set destino = excluded.destino;
+-- Ver migration "traducao_categorias" no projeto: tabela categorias_traducao + trigger trg_traduz_categoria em transacoes_cartao.
