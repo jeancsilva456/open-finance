@@ -87,13 +87,19 @@ class Pluggy {
   atualizar = (id: string) => this.req("PATCH", `/items/${id}`, undefined, {});
   contas = async (item: string) => (await this.req("GET", "/accounts", { itemId: item })).results ?? [];
   faturas = async (conta: string) => (await this.req("GET", "/bills", { accountId: conta })).results ?? [];
+  // GET /v2/transactions: paginação por cursor; "next" é a query pronta da próxima página (ou null)
   async transacoes(conta: string, de: string, ate: string): Promise<Json[]> {
     const out: Json[] = [];
-    for (let p = 1; ; p++) {
-      const d = await this.req("GET", "/transactions", { accountId: conta, from: de, to: ate, pageSize: 500, page: p });
+    let d = await this.req("GET", "/v2/transactions", {
+      accountId: conta, dateFrom: `${de}T00:00:00.000Z`, dateTo: `${ate}T23:59:59.999Z`,
+    });
+    out.push(...(d.results ?? []));
+    for (let pag = 0; d.next && pag < 100; pag++) {
+      const q = String(d.next);
+      d = await this.req("GET", "/v2/transactions" + (q.startsWith("?") ? q : "?" + q));
       out.push(...(d.results ?? []));
-      if (p >= (d.totalPages ?? 1)) return out;
     }
+    return out;
   }
 }
 
@@ -303,8 +309,11 @@ Deno.serve(async (req: Request) => {
 
   const corpo = await req.json().catch(() => ({}));
   const modo = corpo.modo === "atualizar" ? "atualizar" : "sync";
-  const id = Deno.env.get("PLUGGY_CLIENT_ID"), secret = Deno.env.get("PLUGGY_CLIENT_SECRET");
-  const itens = (Deno.env.get("PLUGGY_ITEM_IDS") ?? "").split(/[,\s]+/).filter(Boolean);
+  const limpa = (v?: string) => (v ?? "").trim().replace(/^["'\s]+|["'\s]+$/g, "");
+  const UUID_NO_TEXTO = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+  const extrai = (v: string) => v.match(UUID_NO_TEXTO)?.[0] ?? v; // tolera rótulos/sobras coladas junto
+  const id = extrai(limpa(Deno.env.get("PLUGGY_CLIENT_ID"))), secret = extrai(limpa(Deno.env.get("PLUGGY_CLIENT_SECRET")));
+  const itens = limpa(Deno.env.get("PLUGGY_ITEM_IDS")).split(/[,;\s"']+/).filter(Boolean);
   const log = await db.from("sync_log").insert({ modo, origem }).select("id").single();
   const resumo: Json = { contas: 0, faturas: 0, transacoes_cartao: 0, recebimentos_conciliados: 0,
     recebimentos_importados: 0, avisos: [] as string[] };
@@ -313,7 +322,13 @@ Deno.serve(async (req: Request) => {
     if (!id || !secret || !itens.length) {
       throw new Error("Configure os secrets PLUGGY_CLIENT_ID, PLUGGY_CLIENT_SECRET e PLUGGY_ITEM_IDS");
     }
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!UUID.test(id)) {
+      throw new Error(`PLUGGY_CLIENT_ID inválido: precisa ser um UUID (36 caracteres, com hífens). ` +
+        `O valor salvo tem ${id.length} caracteres${UUID.test(secret) ? " e parece trocado com o CLIENT_SECRET" : ""}.`);
+    }
     const pg = new Pluggy(id, secret);
+    await pg.req("GET", "/connectors", { pageSize: 1 }); // valida as credenciais uma vez antes de tudo
     if (modo === "atualizar") {
       for (const it of itens) {
         try { await pg.atualizar(it); } catch (e: any) { resumo.avisos.push(`Atualizar ${it}: ${e.message}`); }
