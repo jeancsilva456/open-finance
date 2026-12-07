@@ -111,8 +111,10 @@ const E = {
   periodo: "mes",        // anteriores | mes | futuros (aba Dívidas)
   soPend: false,         // só pendentes
   cartaoSel: null,       // id do cartão aberto na aba Cartões
-  segCartao: "faturas",  // faturas | parcelados
-  faturaAberta: null,
+  segCartao: "faturas",  // faturas (lançamentos) | parcelados
+  faturaAberta: null,    // fatura selecionada no detalhe do cartão (id) ou "todas"
+  txCartao: {},          // todos os lançamentos por cartão (para "Todas")
+  busca: "",
   txFatura: {},          // compras por fatura (carregadas sob demanda)
   todas: null,           // dívidas/faturas de todos os meses + compras parceladas
   d: null, // dados carregados
@@ -280,6 +282,8 @@ function render() {
   $("#mes-titulo").textContent = compTitulo(E.comp);
   const tela = $(`section[data-aba="${E.aba}"]`);
   ({ painel: rPainel, cartoes: rCartoes, contas: rContas, lancar: rLancar, alertas: rAlertas })[E.aba](tela);
+  const chipSel = tela.querySelector("#chips-faturas .ativo");
+  if (chipSel) chipSel.scrollIntoView({ block: "nearest", inline: "center" });
   const n = vencimentos().length;
   $("#badge").hidden = !n; $("#badge").textContent = n;
 }
@@ -345,8 +349,8 @@ function rCartoes(el) {
   el.innerHTML = cs.map((c) => {
     const fat = E.d.faturas.filter((f) => f.conta_id === c.id);
     const alto = c.uso != null && c.uso >= LIMIAR_CARTAO;
-    return `<div class="card">
-      <h2>${esc(c.nomeExib)}${c.manual ? ` <span class="pill">manual</span>` : ""}</h2>
+    return `<div class="card cartao-click" data-cartao="${c.id}">
+      <h2>${esc(c.nomeExib)}${c.manual ? ` <span class="pill">manual</span>` : ""} <span class="abrir">ver lançamentos ›</span></h2>
       ${c.total == null ? `<div class="vazio">Limite não informado${c.manual ? "" : " pelo banco"}.</div>` : `
       <div class="destaque"><div class="rotulo">Disponível</div><div class="valor num ${alto ? "alerta" : ""}">${brl(c.disp)}</div></div>
       ${barra(c.uso, LIMIAR_CARTAO)}
@@ -361,7 +365,7 @@ function rCartoes(el) {
         <div class="det">vence ${dataBR(f.data_vencimento)} · <span class="pill ${f.status}">${f.status}</span></div></div>
         <div class="dir"><div class="v num">${brl(f.valor_total)}</div>
         ${f.status !== "paga" ? `<button class="acao" data-pagar="fatura:${f.id}">Pagar</button>` : ""}</div></li>`).join("")}</ul>
-      <div class="acoes"><button class="acao" data-cartao="${c.id}">Faturas e parcelamentos ›</button>
+      <div class="acoes"><button class="acao" data-cartao="${c.id}">Lançamentos e parcelas ›</button>
       <button class="acao" data-compra="${c.id}">+ Lançar compra</button>
       <button class="acao" data-limite="${c.id}">Ajustar cartão</button></div>
     </div>`;
@@ -376,19 +380,7 @@ function rCartaoDetalhe(el) {
   const comprometido = parcs.reduce((s, p) => s + p.saldo, 0);
   const seg = E.segCartao;
   let corpo = "";
-  if (seg === "faturas") {
-    corpo = fats.length ? `<ul class="lista">${fats.map((f) => {
-      const aberta = E.faturaAberta === f.id, txs = E.txFatura[f.id];
-      return `<li class="item fatura-item" data-fatura="${f.id}"><div class="meio"><div class="tit">${compTitulo(f.competencia)}</div>
-          <div class="det">vence ${dataBR(f.data_vencimento)} · <span class="pill ${f.status}">${f.status}</span></div></div>
-          <div class="dir"><div class="v num">${brl(f.valor_total)}</div><div class="det">${aberta ? "▲" : "▼"} compras</div></div></li>
-        ${aberta ? `<li class="compras">${!txs ? `<div class="vazio">Carregando…</div>` : !txs.length ? `<div class="vazio">Sem compras registradas.</div>`
-          : txs.map((t) => `<div class="compra"><div class="meio"><div class="tit">${esc(t.estabelecimento)}</div>
-              <div class="det">${dataBR(t.data_compra)} · ${esc(t.categoria || "")}${t.total_parcelas > 1 ? ` · <span class="pill parc">${t.parcela_atual}/${t.total_parcelas}</span>` : ""}</div></div>
-              <div class="v num ${num(t.valor) < 0 ? "pos" : ""}">${brl(t.valor)}${String(t.pluggy_tx_id).startsWith("manual-")
-                ? `<button class="lixo" data-excluircompra="${esc(t.pluggy_tx_id)}" aria-label="Excluir">✕</button>` : ""}</div></div>`).join("")}
-          ${f.status !== "paga" ? `<button class="acao" data-pagar="fatura:${f.id}">Marcar fatura como paga</button>` : ""}</li>` : ""}`;
-    }).join("")}</ul>` : `<div class="vazio">Nenhuma fatura sincronizada.</div>`;
+  if (seg === "faturas") { corpo = htmlLancamentos(c, fats);
   } else {
     corpo = `<div class="grade2" style="margin-bottom:6px"><div class="mini">Parcelamentos ativos<b class="num">${parcs.filter((p) => p.restantes > 0).length}</b></div>
       <div class="mini">Ainda a pagar<b class="num crit">${brl(comprometido)}</b></div></div>
@@ -407,14 +399,101 @@ function rCartaoDetalhe(el) {
       ${c.total != null ? `<div class="grade3"><div class="mini">Disponível<b class="num">${brl(c.disp)}</b></div>
         <div class="mini">Usado<b class="num">${brl(c.usado)}</b></div><div class="mini">Limite<b class="num">${brl(c.total)}</b></div></div>
         ${barra(c.uso, LIMIAR_CARTAO)}` : ""}</div>
-    <div class="seg"><button data-segcartao="faturas" class="${seg === "faturas" ? "ativo" : ""}">Faturas</button>
+    <div class="seg"><button data-segcartao="faturas" class="${seg === "faturas" ? "ativo" : ""}">Lançamentos</button>
       <button data-segcartao="parcelados" class="${seg === "parcelados" ? "ativo" : ""}">Parcelados (${parcs.filter((p) => p.restantes > 0).length})</button></div>
     <div class="card">${corpo}</div>`;
 }
 
+/** Fatura "atual" do cartão: a aberta mais antiga; senão a próxima a vencer; senão a mais recente. */
+function faturaAtual(fats) {
+  const hoje = hojeISO();
+  const asc = [...fats].sort((a, b) => a.competencia.localeCompare(b.competencia));
+  return asc.find((f) => f.status === "aberta") || asc.find((f) => f.status !== "paga" && (f.data_vencimento || "") >= hoje)
+    || asc.at(-1) || null;
+}
+
+function htmlLancamentos(c, fats) {
+  if (!fats.length) return `<div class="vazio">Nenhuma fatura ainda. ${c.manual ? "Lance uma compra." : "Sincronize os bancos."}</div>`;
+  const atual = faturaAtual(fats);
+  if (E.faturaAberta == null || (E.faturaAberta !== "todas" && !fats.some((f) => f.id === E.faturaAberta))) {
+    E.faturaAberta = atual?.id ?? "todas";
+  }
+  const sel = E.faturaAberta, asc = [...fats].sort((a, b) => a.competencia.localeCompare(b.competencia));
+  const chips = `<div class="chips-faturas" id="chips-faturas">${asc.map((f) => `
+      <button data-fatura="${f.id}" class="${sel === f.id ? "ativo" : ""} ${f.status}">
+        <span>${compCurta(f.competencia)}${atual && f.id === atual.id ? " • atual" : ""}</span><b class="num">${brl(f.valor_total)}</b></button>`).join("")}
+      <button data-fatura="todas" class="${sel === "todas" ? "ativo" : ""}"><span>Todas</span><b>lançamentos</b></button></div>`;
+
+  let txs, cab;
+  if (sel === "todas") {
+    txs = E.txCartao[c.id];
+    cab = `<div class="linha-topo"><div><div class="tit">Todos os lançamentos</div><div class="det">${fats.length} faturas</div></div></div>`;
+  } else {
+    const f = fats.find((x) => x.id === sel);
+    txs = E.txFatura[sel];
+    cab = `<div class="linha-topo"><div><div class="tit">Fatura de ${compTitulo(f.competencia)}</div>
+        <div class="det">vence ${dataBR(f.data_vencimento)} · <span class="pill ${f.status}">${f.status}</span></div></div>
+        <div class="dir"><div class="v num" style="font-size:18px">${brl(f.valor_total)}</div></div></div>
+      ${f.status !== "paga" ? `<button class="acao" data-pagar="fatura:${f.id}">Marcar como paga</button>` : ""}`;
+  }
+  if (!txs) { carregarLancamentos(c.id, sel); return chips + cab + `<div class="vazio">Carregando lançamentos…</div>`; }
+
+  const q = chaveTxt(E.busca);
+  const filtrados = q ? txs.filter((t) => chaveTxt(`${t.estabelecimento} ${t.categoria}`).includes(q)) : txs;
+  const soma = filtrados.reduce((s, t) => s + num(t.valor), 0);
+  const cats = {};
+  filtrados.filter((t) => num(t.valor) > 0).forEach((t) => { cats[t.categoria || "Outros"] = (cats[t.categoria || "Outros"] || 0) + num(t.valor); });
+  const topCats = Object.entries(cats).sort((a, b) => b[1] - a[1]).slice(0, 4);
+  const linha = (t) => `<div class="compra"><div class="meio"><div class="tit">${esc(t.estabelecimento)}</div>
+      <div class="det">${dataBR(t.data_compra)} · ${esc(t.categoria || "")}${t.total_parcelas > 1 ? ` · <span class="pill parc">${t.parcela_atual}/${t.total_parcelas}</span>` : ""}${String(t.pluggy_tx_id).startsWith("manual-") ? " · manual" : ""}</div></div>
+      <div class="v num ${num(t.valor) < 0 ? "pos" : ""}">${brl(t.valor)}${String(t.pluggy_tx_id).startsWith("manual-")
+        ? `<button class="lixo" data-excluircompra="${esc(t.pluggy_tx_id)}" aria-label="Excluir">✕</button>` : ""}</div></div>`;
+
+  let lista;
+  if (sel === "todas") {
+    const grupos = new Map();
+    for (const t of filtrados) {
+      const k = t.faturas_cartao?.competencia || "";
+      if (!grupos.has(k)) grupos.set(k, []);
+      grupos.get(k).push(t);
+    }
+    lista = [...grupos.keys()].sort().reverse().map((k) => {
+      const g = grupos.get(k), s = g.reduce((a, t) => a + num(t.valor), 0);
+      return `<div class="tab-grupo"><span>Fatura ${compTitulo(k)}</span><span class="num">${brl(s)}</span></div>${g.map(linha).join("")}`;
+    }).join("");
+  } else {
+    lista = filtrados.map(linha).join("");
+  }
+  return chips + cab + `
+    <input class="busca" type="search" id="busca-lanc" placeholder="Buscar estabelecimento ou categoria" value="${esc(E.busca)}">
+    <div class="resumo-lanc"><span>${filtrados.length} lançamento${filtrados.length === 1 ? "" : "s"}</span><b class="num">${brl(soma)}</b></div>
+    ${topCats.length ? `<div class="cats-mini">${topCats.map(([n, v]) => `<span>${esc(n)} <b class="num">${brl(v)}</b></span>`).join("")}</div>` : ""}
+    <div class="compras-lista">${lista || `<div class="vazio">${q ? "Nada encontrado." : "Sem lançamentos nesta fatura."}</div>`}</div>`;
+}
+
+const carregando = new Set();
+async function carregarLancamentos(contaId, sel) {
+  const chave = `${contaId}:${sel}`;
+  if (carregando.has(chave)) return;
+  carregando.add(chave);
+  try {
+    if (sel === "todas") {
+      E.txCartao[contaId] = await sb.get("transacoes_cartao",
+        `select=*,faturas_cartao!inner(conta_id,competencia)&faturas_cartao.conta_id=eq.${contaId}&order=data_compra.desc&limit=3000`);
+    } else {
+      E.txFatura[sel] = await sb.get("transacoes_cartao", `fatura_id=eq.${sel}&order=data_compra.desc&limit=1000`);
+    }
+  } catch (e) {
+    if (sel === "todas") E.txCartao[contaId] = []; else E.txFatura[sel] = [];
+    if (e.message !== "401") toast(e.message);
+  } finally { carregando.delete(chave); }
+  if (E.aba === "cartoes" && E.cartaoSel === contaId) render();
+}
+
 async function abrirFatura(id) {
-  E.faturaAberta = E.faturaAberta === id ? null : id;
+  E.faturaAberta = id;
   render();
+  return;
   if (E.faturaAberta && !E.txFatura[id]) {
     try { E.txFatura[id] = await sb.get("transacoes_cartao", `fatura_id=eq.${id}&order=data_compra.desc&limit=1000`); }
     catch (e) { E.txFatura[id] = []; if (e.message !== "401") toast(e.message); }
@@ -563,7 +642,7 @@ let toastT;
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 2600); }
 
 async function executar(fn, ok) {
-  try { await fn(); fecharFolha(); if (ok) toast(ok); await carregar(); if (E.faturaAberta) { const id = E.faturaAberta; E.faturaAberta = null; abrirFatura(id); } }
+  try { await fn(); fecharFolha(); if (ok) toast(ok); await carregar(); E.txCartao = {}; if (E.aba === "cartoes") render(); }
   catch (e) { if (e.message !== "401") toast(e.message); }
 }
 
@@ -818,10 +897,10 @@ document.addEventListener("click", (ev) => {
   if (t.dataset.periodo) { E.periodo = t.dataset.periodo; return render(); }
   if (t.dataset.sopend !== undefined) { E.soPend = t.checked; return render(); }
   if (t.dataset.linha) { const [tp, ...id] = t.dataset.linha.split(":"); return detalheLinha(tp, id.join(":")); }
-  if (t.dataset.cartao) { E.cartaoSel = +t.dataset.cartao; E.segCartao = "faturas"; E.faturaAberta = null; window.scrollTo(0, 0); return render(); }
+  if (t.dataset.cartao) { E.cartaoSel = +t.dataset.cartao; E.segCartao = "faturas"; E.faturaAberta = null; E.busca = ""; window.scrollTo(0, 0); return render(); }
   if (t.dataset.voltar !== undefined) { E.cartaoSel = null; return render(); }
   if (t.dataset.segcartao) { E.segCartao = t.dataset.segcartao; return render(); }
-  if (t.dataset.fatura) return abrirFatura(+t.dataset.fatura);
+  if (t.dataset.fatura) return abrirFatura(t.dataset.fatura === "todas" ? "todas" : +t.dataset.fatura);
   if (t.dataset.fechar !== undefined) return fecharFolha();
   if (t.id === "sair") { sb.sair(); return mostrarLogin(); }
   if (t.dataset.pagar) { const [tp, id] = t.dataset.pagar.split(":"); return pedirPagamento(tp, id); }
@@ -863,6 +942,14 @@ async function sincronizarAgora(btn) {
   await carregar();
 }
 document.addEventListener("click", (ev) => { const b = ev.target.closest("#sincronizar"); if (b) sincronizarAgora(b); });
+
+document.addEventListener("input", (ev) => {
+  if (ev.target.id !== "busca-lanc") return;
+  E.busca = ev.target.value;
+  const pos = ev.target.selectionStart;
+  render();
+  const b = $("#busca-lanc"); if (b) { b.focus(); b.setSelectionRange(pos, pos); }
+});
 
 $("#mes-ant").onclick = () => { E.comp = addMeses(E.comp + "-01", -1).slice(0, 7); carregar(); };
 $("#mes-prox").onclick = () => { E.comp = addMeses(E.comp + "-01", 1).slice(0, 7); carregar(); };

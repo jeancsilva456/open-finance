@@ -163,3 +163,26 @@ summary { font-size: 14px; color: var(--sub); cursor: pointer; }
 .lixo { border: 0; background: transparent; color: var(--crit); font-size: 15px; padding: 2px 0 2px 10px; }
 .linha-topo .acao { margin: 0 0 10px; }
 input:disabled { opacity: .6; }
+
+/* Lançamentos por cartão */
+.cartao-click { cursor: pointer; }
+.cartao-click h2 .abrir { float: right; text-transform: none; letter-spacing: 0; color: var(--pri); font-weight: 600; font-size: 12px; }
+.chips-faturas { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 12px; margin: 0 -4px 6px; scrollbar-width: none; }
+.chips-faturas::-webkit-scrollbar { display: none; }
+.chips-faturas button { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  border: 1px solid var(--linha); background: var(--card); border-radius: 12px; padding: 8px 12px; min-width: 96px; }
+.chips-faturas button span { font-size: 12px; color: var(--sub); text-transform: capitalize; }
+.chips-faturas button b { font-size: 13px; }
+.chips-faturas button.paga b { color: var(--sub); }
+.chips-faturas button.ativo { border-color: var(--pri); background: color-mix(in srgb, var(--pri) 10%, var(--card)); }
+.chips-faturas button.ativo span { color: var(--pri); font-weight: 700; }
+.busca { margin: 12px 0 8px; }
+.resumo-lanc { display: flex; justify-content: space-between; font-size: 13px; color: var(--sub); margin: 4px 0 6px; }
+.resumo-lanc b { color: var(--txt); }
+.cats-mini { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.cats-mini span { font-size: 11px; background: var(--trilho); border-radius: 99px; padding: 3px 9px; color: var(--sub); }
+.cats-mini b { color: var(--txt); }
+.compras-lista .tab-grupo { margin: 8px -16px 0; }
+.linha-topo .dir { text-align: right; }
+.linha-topo .tit { font-weight: 700; font-size: 16px; }
+.linha-topo .det { font-size: 12px; color: var(--sub); margin-top: 2px; }
