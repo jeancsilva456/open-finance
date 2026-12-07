@@ -434,7 +434,8 @@ function htmlLancamentos(c, fats) {
     cab = `<div class="linha-topo"><div><div class="tit">Fatura de ${compTitulo(f.competencia)}</div>
         <div class="det">vence ${dataBR(f.data_vencimento)} · <span class="pill ${f.status}">${f.status}</span></div></div>
         <div class="dir"><div class="v num" style="font-size:18px">${brl(f.valor_total)}</div></div></div>
-      ${f.status !== "paga" ? `<button class="acao" data-pagar="fatura:${f.id}">Marcar como paga</button>` : ""}`;
+      <div class="acoes">${f.status !== "paga" ? `<button class="acao" data-pagar="fatura:${f.id}">Marcar como paga</button>` : ""}
+        <button class="acao" data-editfatura="${f.id}">Editar valor${f.valor_manual != null ? " (ajustado)" : ""}</button></div>`;
   }
   if (!txs) { carregarLancamentos(c.id, sel); return chips + cab + `<div class="vazio">Carregando lançamentos…</div>`; }
 
@@ -444,7 +445,7 @@ function htmlLancamentos(c, fats) {
   const cats = {};
   filtrados.filter((t) => num(t.valor) > 0).forEach((t) => { cats[t.categoria || "Outros"] = (cats[t.categoria || "Outros"] || 0) + num(t.valor); });
   const topCats = Object.entries(cats).sort((a, b) => b[1] - a[1]).slice(0, 4);
-  const linha = (t) => `<div class="compra"><div class="meio"><div class="tit">${esc(t.estabelecimento)}</div>
+  const linha = (t) => `<div class="compra" data-editcompra="${t.id}"><div class="meio"><div class="tit">${esc(t.estabelecimento)}${t.valor_manual != null || t.categoria_manual != null || t.estabelecimento_manual != null ? ` <span class="pill">editado</span>` : ""}</div>
       <div class="det">${dataBR(t.data_compra)} · ${esc(t.categoria || "")}${t.total_parcelas > 1 ? ` · <span class="pill parc">${t.parcela_atual}/${t.total_parcelas}</span>` : ""}${String(t.pluggy_tx_id).startsWith("manual-") ? " · manual" : ""}</div></div>
       <div class="v num ${num(t.valor) < 0 ? "pos" : ""}">${brl(t.valor)}${String(t.pluggy_tx_id).startsWith("manual-")
         ? `<button class="lixo" data-excluircompra="${esc(t.pluggy_tx_id)}" aria-label="Excluir">✕</button>` : ""}</div></div>`;
@@ -512,16 +513,8 @@ function detalheLinha(tipo, id) {
       <button class="btn" data-fechar>Fechar</button>`);
     return;
   }
-  if (tipo === "fatura") {
-    const f = (E.todas?.faturas || []).find((x) => String(x.id) === String(id));
-    if (f && f.status !== "paga") return pedirPagamento("fatura", id);
-    if (f) { E.cartaoSel = f.conta_id; E.segCartao = "faturas"; location.hash = "#cartoes"; abrirFatura(f.id); }
-    return;
-  }
-  const d = (E.todas?.dividas || []).find((x) => String(x.id) === String(id));
-  if (!d) return;
-  if (!ehPago(d.status)) return pedirPagamento("divida", id);
-  pedirEdicao("divida", id);
+  if (tipo === "fatura") return acoesFatura(id);
+  acoesDivida(id);
 }
 
 function rContas(el) {
@@ -532,7 +525,7 @@ function rContas(el) {
   const rs = E.d.receb;
   const falta = rs.filter((r) => r.status !== "recebido").reduce((s, r) => s + num(r.valor_previsto), 0);
   el.innerHTML = cab + `<div class="card"><h2>A receber em ${compTitulo(E.comp)}: ${brl(falta)}</h2>${rs.length ? `<ul class="lista">${rs.map((r) => `
-    <li class="item"><div class="meio" data-editar="recebimento:${r.id}"><div class="tit">${esc(r.descricao)}</div>
+    <li class="item" data-editar="recebimento:${r.id}"><div class="meio"><div class="tit">${esc(r.descricao)} <span class="editar-ico">✎</span></div>
     <div class="det">${dataBR(r.data_efetiva || r.data_prevista)} · ${esc(r.categoria || "")} · <span class="pill ${r.status}">${r.status}</span>${r.origem === "pluggy" ? " · banco" : ""}</div></div>
     <div class="dir"><div class="v num">${brl(r.status === "recebido" && num(r.valor_recebido) ? r.valor_recebido : r.valor_previsto)}</div>
     ${r.status !== "recebido" ? `<button class="acao" data-receber="${r.id}">Recebi</button>` : ""}</div></li>`).join("")}</ul>`
@@ -820,30 +813,171 @@ function pedirExclusaoCompra(txId) {
   $("#f-ok").onclick = () => executar(() => sb.excluir("transacoes_cartao", `pluggy_tx_id=like.${encodeURIComponent(grupo)}-*`), "Compra excluída");
 }
 
-function pedirEdicao(tipo, id) {
-  const tabela = tipo === "divida" ? "dividas_compromissos" : "recebimentos";
-  const x = (tipo === "divida" ? [...E.d.dividas, ...(E.todas?.dividas || [])] : E.d.receb).find((y) => String(y.id) === String(id));
-  const campoValor = tipo === "divida" ? "valor" : "valor_previsto", campoData = tipo === "divida" ? "data_vencimento" : "data_prevista";
-  abrirFolha(`<h3>Editar</h3>
-    <label>Descrição<input id="e-desc" value="${esc(x.descricao)}"></label>
-    <div class="linha2"><label>Valor<input id="e-valor" inputmode="decimal" value="${String(num(x[campoValor]).toFixed(2)).replace(".", ",")}"></label>
-    <label>Data<input type="date" id="e-data" value="${(x[campoData] || "").slice(0, 10)}"></label></div>
-    ${x.status === "pago" || x.status === "recebido" ? `<button class="btn" id="e-reabrir">Desfazer baixa</button>` : ""}
-    <button class="btn primario" id="f-ok">Salvar</button>
-    <button class="btn perigo" id="e-excluir">Excluir lançamento</button>`);
-  $("#f-ok").onclick = () => executar(() => {
+const vEd = (n) => String(num(n).toFixed(2)).replace(".", ",");
+const todasDividas = () => [...(E.d?.dividas || []), ...(E.todas?.dividas || [])];
+const todasFaturas = () => [...(E.d?.faturas || []), ...(E.d?.vencF || []), ...(E.todas?.faturas || [])];
+const acharPorId = (lista, id) => lista.find((x) => String(x.id) === String(id));
+
+function confirmarExclusao(titulo, fn) {
+  abrirFolha(`<h3>Excluir "${esc(titulo)}"?</h3><p class="sub">Esta ação não pode ser desfeita.</p>
+    <button class="btn perigo" id="f-ok">Excluir</button><button class="btn" data-fechar>Cancelar</button>`);
+  $("#f-ok").onclick = () => executar(fn, "Excluído");
+}
+
+/* ---- Dívidas ---- */
+function acoesDivida(id) {
+  const d = acharPorId(todasDividas(), id);
+  if (!d) return;
+  const st = statusEfetivo(d.status, d.data_vencimento);
+  abrirFolha(`<h3>${esc(d.descricao)}${d.total_parcelas ? ` (${d.parcela_atual}/${d.total_parcelas})` : ""}</h3>
+    <p class="sub">${brl(d.valor)} · vence ${dataBR(d.data_vencimento)} · <span class="pill ${st}">${st}</span>${d.credor ? ` · ${esc(d.credor)}` : ""}</p>
+    ${d.status !== "pago" ? `<button class="btn primario" id="a-pagar">Pagar</button>` : `<button class="btn" id="a-reabrir">Desfazer pagamento</button>`}
+    <button class="btn" id="a-editar">Editar</button>
+    <button class="btn perigo" id="a-excluir">Excluir</button>`);
+  const pg = $("#a-pagar"); if (pg) pg.onclick = () => pedirPagamento("divida", id);
+  const ra = $("#a-reabrir"); if (ra) ra.onclick = () => executar(() => sb.atualizar("dividas_compromissos", `id=eq.${id}`,
+    { status: "pendente", data_pagamento: null }), "Pagamento desfeito");
+  $("#a-editar").onclick = () => editarDivida(id);
+  $("#a-excluir").onclick = () => confirmarExclusao(d.descricao, () => sb.excluir("dividas_compromissos", `id=eq.${id}`));
+}
+
+function editarDivida(id) {
+  const d = acharPorId(todasDividas(), id);
+  abrirFolha(`<h3>Editar dívida</h3>
+    <label>Descrição<input id="e-desc" value="${esc(d.descricao)}"></label>
+    <div class="linha2"><label>Valor<input id="e-valor" inputmode="decimal" value="${vEd(d.valor)}"></label>
+    <label>Vencimento<input type="date" id="e-data" value="${(d.data_vencimento || "").slice(0, 10)}"></label></div>
+    <div class="linha2"><label>Juros % ao mês<input id="e-juros" inputmode="decimal" value="${num(d.taxa_juros_mensal) ? vEd(d.taxa_juros_mensal) : ""}" placeholder="0"></label>
+    <label>Credor<input id="e-credor" value="${esc(d.credor || "")}"></label></div>
+    <label>Categoria<input id="e-cat" value="${esc(d.categoria || "")}"></label>
+    ${d.grupo_id ? `<label class="check"><input type="checkbox" id="e-todas" checked> Aplicar valor e juros às próximas parcelas</label>` : ""}
+    ${d.recorrente ? `<p class="mini">Conta fixa: o novo valor passa a valer para os próximos meses.</p>` : ""}
+    <button class="btn primario" id="f-ok">Salvar</button><button class="btn" data-fechar>Cancelar</button>`);
+  $("#f-ok").onclick = () => {
+    let valor, juros;
+    try { valor = parseValor($("#e-valor").value); juros = $("#e-juros").value ? parseValor($("#e-juros").value) : 0; }
+    catch { return toast("Valor inválido"); }
     const data = $("#e-data").value;
-    return sb.atualizar(tabela, `id=eq.${id}`, { descricao: $("#e-desc").value, [campoValor]: parseValor($("#e-valor").value), [campoData]: data, competencia: compDe(data) });
-  }, "Salvo");
-  const reabrir = $("#e-reabrir");
-  if (reabrir) reabrir.onclick = () => executar(() => sb.atualizar(tabela, `id=eq.${id}`, tipo === "divida"
-    ? { status: "pendente", data_pagamento: null } : { status: "previsto", valor_recebido: 0, data_efetiva: null }), "Baixa desfeita");
-  $("#e-excluir").onclick = () => {
-    abrirFolha(`<h3>Excluir "${esc(x.descricao)}"?</h3><p class="sub">Esta ação não pode ser desfeita.</p>
-      <button class="btn perigo" id="f-ok">Excluir</button><button class="btn" data-fechar>Cancelar</button>`);
-    $("#f-ok").onclick = () => executar(() => sb.excluir(tabela, `id=eq.${id}`), "Excluído");
+    executar(async () => {
+      await sb.atualizar("dividas_compromissos", `id=eq.${id}`, { descricao: $("#e-desc").value.trim() || d.descricao, valor,
+        data_vencimento: data, competencia: compDe(data), taxa_juros_mensal: juros, credor: $("#e-credor").value.trim() || null,
+        categoria: $("#e-cat").value.trim() || d.categoria });
+      if (d.grupo_id && $("#e-todas")?.checked) {
+        await sb.atualizar("dividas_compromissos", `grupo_id=eq.${d.grupo_id}&data_vencimento=gt.${data}&status=neq.pago`,
+          { valor, taxa_juros_mensal: juros });
+      }
+    }, "Dívida atualizada");
   };
 }
+
+/* ---- Faturas ---- */
+function acoesFatura(id) {
+  const f = acharPorId(todasFaturas(), id);
+  if (!f) return;
+  const nome = nomeCartao(f.contas_conectadas || E.d.contas.find((c) => c.id === f.conta_id));
+  abrirFolha(`<h3>Fatura ${esc(nome)}</h3>
+    <p class="sub">${compTitulo(f.competencia)} · vence ${dataBR(f.data_vencimento)} · ${brl(f.valor_total)}${f.valor_manual != null ? " (ajustado)" : ""}</p>
+    ${f.status !== "paga" ? `<button class="btn primario" id="a-pagar">Pagar</button>` : `<button class="btn" id="a-reabrir">Desfazer pagamento</button>`}
+    <button class="btn" id="a-editar">Editar valor da fatura</button>
+    <button class="btn" id="a-ver">Ver lançamentos</button>`);
+  const pg = $("#a-pagar"); if (pg) pg.onclick = () => pedirPagamento("fatura", id);
+  const ra = $("#a-reabrir"); if (ra) ra.onclick = () => executar(() => sb.atualizar("faturas_cartao", `id=eq.${id}`,
+    { status: f.data_vencimento < hojeISO() ? "atrasada" : "fechada" }), "Pagamento desfeito");
+  $("#a-editar").onclick = () => editarFatura(id);
+  $("#a-ver").onclick = () => { fecharFolha(); E.cartaoSel = f.conta_id; E.segCartao = "faturas"; E.faturaAberta = f.id; E.abrirCartaoDireto = true; location.hash = "#cartoes"; };
+}
+
+function editarFatura(id) {
+  const f = acharPorId(todasFaturas(), id);
+  abrirFolha(`<h3>Valor da fatura</h3>
+    <p class="sub">${compTitulo(f.competencia)}. O valor que você informar fica fixo, mesmo depois das sincronizações.</p>
+    <label>Valor total<input id="e-valor" inputmode="decimal" value="${vEd(f.valor_total)}"></label>
+    <label>Vencimento<input type="date" id="e-data" value="${(f.data_vencimento || "").slice(0, 10)}"></label>
+    <button class="btn primario" id="f-ok">Salvar</button>
+    ${f.valor_manual != null ? `<button class="btn" id="e-auto">Voltar ao valor ${f.pluggy_bill_id ? "do banco" : "calculado pelas compras"}</button>` : ""}
+    <button class="btn" data-fechar>Cancelar</button>`);
+  $("#f-ok").onclick = () => {
+    let v; try { v = parseValor($("#e-valor").value); } catch { return toast("Valor inválido"); }
+    executar(() => sb.atualizar("faturas_cartao", `id=eq.${id}`, { valor_manual: v, data_vencimento: $("#e-data").value }), "Fatura atualizada");
+  };
+  const au = $("#e-auto");
+  if (au) au.onclick = () => executar(() => sb.atualizar("faturas_cartao", `id=eq.${id}`, { valor_manual: null }),
+    f.pluggy_bill_id ? "Ajuste removido — o valor do banco volta na próxima sincronização" : "Valor recalculado");
+}
+
+/* ---- Compras do cartão ---- */
+function acharCompra(id) {
+  for (const lista of [...Object.values(E.txFatura || {}), ...Object.values(E.txCartao || {})]) {
+    const x = (lista || []).find((t) => String(t.id) === String(id));
+    if (x) return x;
+  }
+  return null;
+}
+function editarCompra(id) {
+  const t = acharCompra(id);
+  if (!t) return;
+  const manual = String(t.pluggy_tx_id).startsWith("manual-");
+  const ajustada = t.valor_manual != null || t.categoria_manual != null || t.estabelecimento_manual != null;
+  const cats = CATEGORIAS.includes(t.categoria) || !t.categoria ? CATEGORIAS : [t.categoria, ...CATEGORIAS];
+  abrirFolha(`<h3>Editar lançamento</h3>
+    <p class="sub">${dataBR(t.data_compra)}${t.total_parcelas > 1 ? ` · parcela ${t.parcela_atual}/${t.total_parcelas}` : ""}${manual ? " · lançado à mão" : " · veio do banco"}</p>
+    <label>Descrição<input id="e-desc" value="${esc(t.estabelecimento || "")}"></label>
+    <div class="linha2"><label>Valor<input id="e-valor" inputmode="decimal" value="${vEd(t.valor)}"></label>
+    <label>Categoria<select id="e-cat">${cats.map((c) => `<option ${c === t.categoria ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label></div>
+    ${!manual ? `<p class="mini">Seu ajuste fica guardado e não é desfeito pelas próximas sincronizações.</p>` : ""}
+    <button class="btn primario" id="f-ok">Salvar</button>
+    ${!manual && ajustada ? `<button class="btn" id="e-restaurar">Restaurar dados do banco</button>` : ""}
+    ${manual ? `<button class="btn perigo" id="e-excluir">Excluir lançamento</button>` : ""}
+    <button class="btn" data-fechar>Cancelar</button>`);
+  $("#f-ok").onclick = () => {
+    let v; try { v = parseValor($("#e-valor").value); } catch { return toast("Valor inválido"); }
+    const desc = $("#e-desc").value.trim() || t.estabelecimento, cat = $("#e-cat").value;
+    const dados = manual ? { valor: v, estabelecimento: desc, categoria: cat }
+      : { valor_manual: v, estabelecimento_manual: desc, categoria_manual: cat };
+    executar(() => sb.atualizar("transacoes_cartao", `id=eq.${t.id}`, dados), "Lançamento atualizado");
+  };
+  const rs = $("#e-restaurar");
+  if (rs) rs.onclick = () => executar(() => sb.atualizar("transacoes_cartao", `id=eq.${t.id}`,
+    { valor_manual: null, categoria_manual: null, estabelecimento_manual: null }), "Os dados do banco voltam na próxima sincronização");
+  const ex = $("#e-excluir");
+  if (ex) ex.onclick = () => confirmarExclusao(t.estabelecimento, () => sb.excluir("transacoes_cartao", `id=eq.${t.id}`));
+}
+
+/* ---- Entradas (recebimentos) ---- */
+function editarRecebimento(id) {
+  const r = acharPorId(E.d.receb, id);
+  if (!r) return;
+  const recebido = r.status === "recebido";
+  abrirFolha(`<h3>Editar entrada</h3>
+    <label>Descrição<input id="e-desc" value="${esc(r.descricao)}"></label>
+    <div class="linha2"><label>Valor previsto<input id="e-prev" inputmode="decimal" value="${vEd(r.valor_previsto)}"></label>
+    <label>Data prevista<input type="date" id="e-dprev" value="${(r.data_prevista || "").slice(0, 10)}"></label></div>
+    ${recebido ? `<div class="linha2"><label>Valor recebido<input id="e-rec" inputmode="decimal" value="${vEd(num(r.valor_recebido) || r.valor_previsto)}"></label>
+    <label>Data recebida<input type="date" id="e-drec" value="${(r.data_efetiva || r.data_prevista || "").slice(0, 10)}"></label></div>` : ""}
+    <label>Categoria<input id="e-cat" value="${esc(r.categoria || "")}"></label>
+    <label class="check"><input type="checkbox" id="e-recor" ${r.recorrente ? "checked" : ""}> Repete todo mês</label>
+    <button class="btn primario" id="f-ok">Salvar</button>
+    ${recebido ? `<button class="btn" id="e-reabrir">Desfazer recebimento</button>` : `<button class="btn" id="e-receber">Marcar como recebido</button>`}
+    <button class="btn perigo" id="e-excluir">Excluir entrada</button>`);
+  $("#f-ok").onclick = () => {
+    let prev, rec;
+    try { prev = parseValor($("#e-prev").value); rec = recebido ? parseValor($("#e-rec").value) : null; }
+    catch { return toast("Valor inválido"); }
+    const dprev = $("#e-dprev").value;
+    const dados = { descricao: $("#e-desc").value.trim() || r.descricao, valor_previsto: prev, data_prevista: dprev,
+      competencia: compDe(dprev), categoria: $("#e-cat").value.trim() || r.categoria, recorrente: $("#e-recor").checked };
+    if (recebido) { dados.valor_recebido = rec; dados.data_efetiva = $("#e-drec").value || dprev; }
+    executar(() => sb.atualizar("recebimentos", `id=eq.${id}`, dados), "Entrada atualizada");
+  };
+  const ra = $("#e-reabrir");
+  if (ra) ra.onclick = () => executar(() => sb.atualizar("recebimentos", `id=eq.${id}`,
+    { status: "previsto", valor_recebido: 0, data_efetiva: null }), "Recebimento desfeito");
+  const rc = $("#e-receber"); if (rc) rc.onclick = () => pedirRecebimento(id);
+  $("#e-excluir").onclick = () => confirmarExclusao(r.descricao, () => sb.excluir("recebimentos", `id=eq.${id}`));
+}
+
+/** Compatibilidade: chamadas antigas */
+function pedirEdicao(tipo, id) { return tipo === "divida" ? editarDivida(id) : editarRecebimento(id); }
 
 async function salvarLancamento(form) {
   const f = new FormData(form), data = f.get("data"), valor = parseValor(f.get("valor"));
@@ -877,7 +1011,8 @@ async function salvarLancamento(form) {
 /* ------------------------------------------------------------------ navegação e eventos */
 function irPara(aba) {
   const nova = ["painel", "cartoes", "contas", "lancar", "alertas"].includes(aba) ? aba : "painel";
-  if (nova !== E.aba && nova === "cartoes" && E.aba !== "contas") E.cartaoSel = null;
+  if (nova !== E.aba && nova === "cartoes" && !E.abrirCartaoDireto) E.cartaoSel = null;
+  E.abrirCartaoDireto = false;
   E.aba = nova;
   document.querySelectorAll("main > section").forEach((s) => (s.hidden = s.dataset.aba !== E.aba));
   document.querySelectorAll(".abas a").forEach((a) => a.classList.toggle("ativo", a.dataset.aba === E.aba));
@@ -889,8 +1024,10 @@ window.addEventListener("hashchange", () => irPara(location.hash.slice(1)));
 document.addEventListener("click", (ev) => {
   const t = ev.target.closest("[data-pagar],[data-receber],[data-limite],[data-editar],[data-seg],[data-seglanc],[data-fechar],#sair," +
     "[data-periodo],[data-sopend],[data-linha],[data-cartao],[data-voltar],[data-segcartao],[data-fatura]," +
-    "[data-novocartao],[data-compra],[data-excluircompra]");
+    "[data-novocartao],[data-compra],[data-excluircompra],[data-editcompra],[data-editfatura]");
   if (!t) return;
+  if (t.dataset.editcompra) return editarCompra(t.dataset.editcompra);
+  if (t.dataset.editfatura) return editarFatura(t.dataset.editfatura);
   if (t.dataset.novocartao !== undefined) return pedirNovoCartao();
   if (t.dataset.compra) return pedirCompra(t.dataset.compra);
   if (t.dataset.excluircompra) { ev.stopPropagation(); return pedirExclusaoCompra(t.dataset.excluircompra); }

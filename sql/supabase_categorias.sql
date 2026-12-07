@@ -7,3 +7,6 @@
 --  * trigger trg_total_fatura: total das faturas sem bill do banco = soma das compras
 --  * políticas RLS para o app criar/excluir cartões e compras manuais (pluggy_*_id com prefixo 'manual-')
 --  * correção: remove linhas "TOTAL DA FATURA ANTERIOR", ajusta vencimentos e marca faturas antigas como pagas
+
+-- Migration "ajustes_manuais_valores": faturas_cartao.valor_manual e transacoes_cartao.{valor,categoria,estabelecimento}_manual
+-- com triggers que fazem o ajuste do usuário prevalecer sobre o que a sincronização gravar.

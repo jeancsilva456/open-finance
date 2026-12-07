@@ -114,7 +114,7 @@ summary { font-size: 14px; color: var(--sub); cursor: pointer; }
   padding: 20px 18px 24px; max-height: 88vh; overflow: auto; animation: sobe .18s ease-out; }
 .folha-caixa h3 { margin: 0 0 4px; font-size: 18px; }
 @keyframes sobe { from { transform: translateY(30px); opacity: .4; } }
-.toast { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); z-index: 30; background: var(--txt);
+.toast { position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 30; background: var(--txt);
   color: var(--bg); padding: 10px 16px; border-radius: 12px; font-size: 14px; max-width: 90vw; }
 .carregando { opacity: .55; pointer-events: none; transition: opacity .15s; }
 
@@ -186,3 +186,8 @@ input:disabled { opacity: .6; }
 .linha-topo .dir { text-align: right; }
 .linha-topo .tit { font-weight: 700; font-size: 16px; }
 .linha-topo .det { font-size: 12px; color: var(--sub); margin-top: 2px; }
+
+.compra[data-editcompra] { cursor: pointer; }
+.compra[data-editcompra]:active { background: var(--trilho); }
+.editar-ico { color: var(--sub); font-size: 12px; font-weight: 400; }
+li.item[data-editar] { cursor: pointer; }
