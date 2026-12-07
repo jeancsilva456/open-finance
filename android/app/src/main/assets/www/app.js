@@ -171,7 +171,12 @@ function fluxo() {
 function cartoes() {
   return E.d.contas.filter((c) => c.tipo === "CREDIT_CARD").map((c) => {
     const total = c.limite_total == null ? null : num(c.limite_total);
-    const disp = c.limite_disponivel == null ? null : num(c.limite_disponivel);
+    let disp = c.limite_disponivel == null ? null : num(c.limite_disponivel);
+    if (c.manual && disp == null && total != null) { // manual: limite - faturas ainda não pagas
+      const aberto = (E.todas?.faturas || []).filter((f) => f.conta_id === c.id && f.status !== "paga")
+        .reduce((s, f) => s + num(f.valor_total), 0);
+      disp = cent(total - aberto);
+    }
     const usado = total != null && disp != null ? cent(total - disp) : null;
     return { ...c, total, disp, usado, uso: usado != null && total ? usado / total : null, nomeExib: c.nome || c.instituicao || "Cartão" };
   });
@@ -209,10 +214,19 @@ function parcelamentos(contaId = null) {
     const a = g.get(k);
     if (!a || t.parcela_atual > a.parcela_atual) g.set(k, { ...t, conta_id: f.conta_id, comp: f.competencia });
   }
+  // Referência = fatura em aberto mais antiga do cartão (ou o mês atual). Assim, compras lançadas à mão
+  // (com todas as parcelas já criadas) e compras do banco (só até a fatura atual) ficam consistentes.
+  const refPorConta = {};
+  for (const f of E.todas?.faturas || []) {
+    if (f.status === "aberta" && (!refPorConta[f.conta_id] || f.competencia < refPorConta[f.conta_id])) refPorConta[f.conta_id] = f.competencia;
+  }
   return [...g.values()].map((p) => {
-    const restantes = Math.max(0, p.total_parcelas - p.parcela_atual);
-    return { ...p, restantes, saldo: cent(restantes * num(p.valor)), fim: addMeses(p.comp + "-01", restantes).slice(0, 7) };
-  }).filter((p) => p.restantes > 0 || p.comp >= hojeComp).sort((a, b) => b.saldo - a.saldo || b.valor - a.valor);
+    const ref = refPorConta[p.conta_id] || hojeComp;
+    const atual = p.parcela_atual + difMeses(p.comp, ref); // parcela que cai na fatura de referência
+    const restantes = p.total_parcelas - atual;
+    return { ...p, parcela_atual: atual, comp: ref, restantes, saldo: cent(Math.max(0, restantes) * num(p.valor)),
+      fim: addMeses(ref + "-01", Math.max(0, restantes)).slice(0, 7) };
+  }).filter((p) => p.parcela_atual >= 1 && p.restantes >= 0).sort((a, b) => b.saldo - a.saldo || b.valor - a.valor);
 }
 
 /** Parcelas que ainda vão cair em faturas que o banco ainda não informou (projeção). */
@@ -325,13 +339,15 @@ function listaVenc(itens) {
 function rCartoes(el) {
   if (E.cartaoSel != null) return rCartaoDetalhe(el);
   const cs = cartoes();
-  if (!cs.length) { el.innerHTML = `<div class="card vazio">Nenhum cartão sincronizado ainda. Rode o sync do Meu Pluggy.</div>`; return; }
+  const novo = `<button class="btn" data-novocartao>+ Adicionar cartão manual</button>
+    <p class="mini" style="text-align:center">Para cartões que não estão conectados pela Pluggy.</p>`;
+  if (!cs.length) { el.innerHTML = `<div class="card vazio">Nenhum cartão ainda.</div>` + novo; return; }
   el.innerHTML = cs.map((c) => {
     const fat = E.d.faturas.filter((f) => f.conta_id === c.id);
     const alto = c.uso != null && c.uso >= LIMIAR_CARTAO;
     return `<div class="card">
-      <h2>${esc(c.nomeExib)}</h2>
-      ${c.total == null ? `<div class="vazio">Limite não informado pelo banco.</div>` : `
+      <h2>${esc(c.nomeExib)}${c.manual ? ` <span class="pill">manual</span>` : ""}</h2>
+      ${c.total == null ? `<div class="vazio">Limite não informado${c.manual ? "" : " pelo banco"}.</div>` : `
       <div class="destaque"><div class="rotulo">Disponível</div><div class="valor num ${alto ? "alerta" : ""}">${brl(c.disp)}</div></div>
       ${barra(c.uso, LIMIAR_CARTAO)}
       <div class="legenda"><span>${pct(c.uso)} usado</span><span>limite ${brl(c.total)}</span></div>
@@ -346,9 +362,10 @@ function rCartoes(el) {
         <div class="dir"><div class="v num">${brl(f.valor_total)}</div>
         ${f.status !== "paga" ? `<button class="acao" data-pagar="fatura:${f.id}">Pagar</button>` : ""}</div></li>`).join("")}</ul>
       <div class="acoes"><button class="acao" data-cartao="${c.id}">Faturas e parcelamentos ›</button>
-      <button class="acao" data-limite="${c.id}">Ajustar limite</button></div>
+      <button class="acao" data-compra="${c.id}">+ Lançar compra</button>
+      <button class="acao" data-limite="${c.id}">Ajustar cartão</button></div>
     </div>`;
-  }).join("");
+  }).join("") + novo;
 }
 
 function rCartaoDetalhe(el) {
@@ -368,7 +385,8 @@ function rCartaoDetalhe(el) {
         ${aberta ? `<li class="compras">${!txs ? `<div class="vazio">Carregando…</div>` : !txs.length ? `<div class="vazio">Sem compras registradas.</div>`
           : txs.map((t) => `<div class="compra"><div class="meio"><div class="tit">${esc(t.estabelecimento)}</div>
               <div class="det">${dataBR(t.data_compra)} · ${esc(t.categoria || "")}${t.total_parcelas > 1 ? ` · <span class="pill parc">${t.parcela_atual}/${t.total_parcelas}</span>` : ""}</div></div>
-              <div class="v num ${num(t.valor) < 0 ? "pos" : ""}">${brl(t.valor)}</div></div>`).join("")}
+              <div class="v num ${num(t.valor) < 0 ? "pos" : ""}">${brl(t.valor)}${String(t.pluggy_tx_id).startsWith("manual-")
+                ? `<button class="lixo" data-excluircompra="${esc(t.pluggy_tx_id)}" aria-label="Excluir">✕</button>` : ""}</div></div>`).join("")}
           ${f.status !== "paga" ? `<button class="acao" data-pagar="fatura:${f.id}">Marcar fatura como paga</button>` : ""}</li>` : ""}`;
     }).join("")}</ul>` : `<div class="vazio">Nenhuma fatura sincronizada.</div>`;
   } else {
@@ -383,7 +401,8 @@ function rCartaoDetalhe(el) {
         : `<div class="vazio">Nenhuma compra parcelada encontrada${fats.length ? "" : " (sincronize o cartão)"}.</div>`}
       <p class="mini">O banco informa as parcelas de cada fatura; compras muito antigas podem não aparecer.</p>`;
   }
-  el.innerHTML = `<button class="voltar" data-voltar>‹ Cartões</button>
+  el.innerHTML = `<div class="linha-topo"><button class="voltar" data-voltar>‹ Cartões</button>
+      <button class="acao" data-compra="${c.id}">+ Lançar compra</button></div>
     <div class="card"><h2>${esc(c.nomeExib)}</h2>
       ${c.total != null ? `<div class="grade3"><div class="mini">Disponível<b class="num">${brl(c.disp)}</b></div>
         <div class="mini">Usado<b class="num">${brl(c.usado)}</b></div><div class="mini">Limite<b class="num">${brl(c.total)}</b></div></div>
@@ -544,7 +563,7 @@ let toastT;
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 2600); }
 
 async function executar(fn, ok) {
-  try { await fn(); fecharFolha(); if (ok) toast(ok); await carregar(); }
+  try { await fn(); fecharFolha(); if (ok) toast(ok); await carregar(); if (E.faturaAberta) { const id = E.faturaAberta; E.faturaAberta = null; abrirFatura(id); } }
   catch (e) { if (e.message !== "401") toast(e.message); }
 }
 
@@ -571,15 +590,155 @@ function pedirRecebimento(id) {
     { status: "recebido", valor_recebido: parseValor($("#f-valor").value), data_efetiva: $("#f-data").value }), "Recebido ✔");
 }
 
+const v2 = (n) => (n == null ? "" : String(num(n).toFixed(2)).replace(".", ","));
+
+/** Dia de fechamento/vencimento do cartão: informado > fatura mais recente > padrão. */
+function diasCartao(c) {
+  const ult = (E.todas?.faturas || []).filter((f) => f.conta_id === c.id && f.data_vencimento)
+    .sort((a, b) => b.data_vencimento.localeCompare(a.data_vencimento))[0];
+  const venc = c.dia_vencimento || (ult ? +ult.data_vencimento.slice(8, 10) : 10);
+  const fech = c.dia_fechamento || (((venc - 8 + 31) % 31) + 1);
+  return { venc, fech, estimado: !c.dia_vencimento || !c.dia_fechamento };
+}
+function naData(iso, d) {
+  const ult = new Date(+iso.slice(0, 4), +iso.slice(5, 7), 0).getDate();
+  return `${iso.slice(0, 7)}-${String(Math.min(d, ult)).padStart(2, "0")}`;
+}
+/** Fechamento e vencimento da fatura em que cai uma compra feita em dataISO. */
+function faturaDaData(dataISO, dias) {
+  let fech = naData(dataISO, dias.fech);
+  if (dataISO > fech) fech = naData(addMeses(dataISO.slice(0, 8) + "01", 1), dias.fech);
+  const mesVenc = dias.venc > dias.fech ? fech : addMeses(fech.slice(0, 8) + "01", 1);
+  return { fech, venc: naData(mesVenc, dias.venc) };
+}
+
+function formCartao(c) {
+  const d = c ? diasCartao(c) : { venc: "", fech: "" };
+  return `
+    <label>Nome do cartão<input id="c-nome" value="${esc(c?.nomeExib || "")}" ${c && !c.manual ? "disabled" : ""} placeholder="Ex.: Nubank, Inter, Bradesco Elo"></label>
+    <div class="linha2"><label>Limite total<input id="c-total" inputmode="decimal" value="${v2(c?.total)}" placeholder="0,00"></label>
+    <label>Disponível${c?.manual || !c ? " (opcional)" : ""}<input id="c-disp" inputmode="decimal" value="${c?.manual ? v2(c.limite_disponivel) : v2(c?.disp)}" placeholder="${c?.manual || !c ? "calcula sozinho" : "0,00"}"></label></div>
+    <div class="linha2"><label>Dia do fechamento<input id="c-fech" type="number" min="1" max="31" value="${c?.dia_fechamento ?? ""}" placeholder="${d.fech}"></label>
+    <label>Dia do vencimento<input id="c-venc" type="number" min="1" max="31" value="${c?.dia_vencimento ?? ""}" placeholder="${d.venc}"></label></div>`;
+}
+const lerDia = (sel) => { const n = parseInt($(sel).value); return n >= 1 && n <= 31 ? n : null; };
+
 function pedirLimite(id) {
   const c = cartoes().find((x) => String(x.id) === String(id));
-  const v = (n) => (n == null ? "" : String(n.toFixed(2)).replace(".", ","));
-  abrirFolha(`<h3>Limite — ${esc(c.nomeExib)}</h3><p class="sub">O próximo sync substitui se o banco informar o limite.</p>
-    <div class="linha2"><label>Limite total<input id="f-total" inputmode="decimal" value="${v(c.total)}"></label>
-    <label>Disponível<input id="f-disp" inputmode="decimal" value="${v(c.disp)}"></label></div>
-    <button class="btn primario" id="f-ok">Salvar</button><button class="btn" data-fechar>Cancelar</button>`);
-  $("#f-ok").onclick = () => executar(() => sb.atualizar("contas_conectadas", `id=eq.${id}`,
-    { limite_total: parseValor($("#f-total").value), limite_disponivel: parseValor($("#f-disp").value) }), "Limite salvo");
+  abrirFolha(`<h3>Ajustar — ${esc(c.nomeExib)}</h3>
+    <p class="sub">${c.manual ? "Cartão manual." : "Se o banco informar limite, o próximo sync atualiza. Os dias que você definir aqui têm prioridade."}</p>
+    ${formCartao(c)}
+    <button class="btn primario" id="f-ok">Salvar</button>
+    ${c.manual ? `<button class="btn perigo" id="c-excluir">Excluir cartão manual</button>` : ""}
+    <button class="btn" data-fechar>Cancelar</button>`);
+  $("#f-ok").onclick = () => executar(async () => {
+    const dados = { limite_total: $("#c-total").value ? parseValor($("#c-total").value) : null,
+      limite_disponivel: $("#c-disp").value ? parseValor($("#c-disp").value) : null,
+      dia_fechamento: lerDia("#c-fech"), dia_vencimento: lerDia("#c-venc") };
+    if (c.manual) dados.nome = $("#c-nome").value.trim() || c.nomeExib;
+    await sb.atualizar("contas_conectadas", `id=eq.${id}`, dados);
+    if (dados.dia_vencimento && dados.dia_vencimento !== c.dia_vencimento) { // ajusta vencimento das faturas sem dado do banco
+      const alvo = (E.todas?.faturas || []).filter((f) => f.conta_id === c.id && !f.pluggy_bill_id && f.status !== "paga");
+      for (const f of alvo) {
+        await sb.atualizar("faturas_cartao", `id=eq.${f.id}`, { data_vencimento: naData(f.competencia + "-01", dados.dia_vencimento) });
+      }
+    }
+  }, "Cartão atualizado");
+  const ex = $("#c-excluir");
+  if (ex) ex.onclick = () => {
+    abrirFolha(`<h3>Excluir "${esc(c.nomeExib)}"?</h3><p class="sub">Apaga o cartão, as faturas e as compras lançadas nele. Não dá para desfazer.</p>
+      <button class="btn perigo" id="f-ok">Excluir</button><button class="btn" data-fechar>Cancelar</button>`);
+    $("#f-ok").onclick = () => executar(async () => {
+      const fats = await sb.get("faturas_cartao", `conta_id=eq.${c.id}&select=id`);
+      if (fats.length) {
+        const ids = fats.map((f) => f.id).join(",");
+        await sb.excluir("transacoes_cartao", `fatura_id=in.(${ids})`);
+        await sb.excluir("faturas_cartao", `id=in.(${ids})`);
+      }
+      await sb.excluir("contas_conectadas", `id=eq.${c.id}`);
+      E.cartaoSel = null;
+    }, "Cartão excluído");
+  };
+}
+
+function pedirNovoCartao() {
+  abrirFolha(`<h3>Novo cartão manual</h3>
+    <p class="sub">Para cartões fora da Pluggy. Depois é só lançar as compras (inclusive parceladas).</p>
+    ${formCartao(null)}
+    <button class="btn primario" id="f-ok">Criar cartão</button><button class="btn" data-fechar>Cancelar</button>`);
+  $("#f-ok").onclick = () => {
+    const nome = $("#c-nome").value.trim(), fech = lerDia("#c-fech"), venc = lerDia("#c-venc");
+    if (!nome || !fech || !venc) return toast("Informe nome, dia do fechamento e dia do vencimento");
+    executar(() => sb.inserir("contas_conectadas", [{
+      pluggy_item_id: "manual", pluggy_account_id: "manual-" + uuid(), instituicao: nome, nome, tipo: "CREDIT_CARD",
+      manual: true, dia_fechamento: fech, dia_vencimento: venc,
+      limite_total: $("#c-total").value ? parseValor($("#c-total").value) : null,
+      limite_disponivel: $("#c-disp").value ? parseValor($("#c-disp").value) : null,
+    }]), "Cartão criado");
+  };
+}
+
+const CATEGORIAS = ["Supermercado", "Alimentação", "Compras", "Combustível", "Transporte", "Farmácia", "Saúde",
+  "Assinaturas", "Moradia", "Telecom", "Educação", "Lazer", "Viagem", "Serviços", "Pets", "Outros"];
+
+function pedirCompra(id) {
+  const c = cartoes().find((x) => String(x.id) === String(id));
+  const d = diasCartao(c);
+  abrirFolha(`<h3>Lançar compra — ${esc(c.nomeExib)}</h3>
+    <p class="sub">Fecha dia ${d.fech}, vence dia ${d.venc}${d.estimado ? " (estimado — ajuste em \"Ajustar cartão\")" : ""}.</p>
+    <label>Descrição<input id="p-desc" placeholder="Ex.: Geladeira Magalu"></label>
+    <div class="linha2"><label>Valor (R$)<input id="p-valor" inputmode="decimal" placeholder="0,00"></label>
+    <label>Data da compra<input id="p-data" type="date" value="${hojeISO()}"></label></div>
+    <div class="linha2"><label>Parcelas<input id="p-parc" type="number" min="1" max="48" value="1"></label>
+    <label>O valor é<select id="p-modo"><option value="total">da compra inteira</option><option value="parcela">de cada parcela</option></select></label></div>
+    <label>Categoria<select id="p-cat">${CATEGORIAS.map((x) => `<option>${x}</option>`).join("")}</select></label>
+    <p class="mini" id="p-prev"></p>
+    <button class="btn primario" id="f-ok">Lançar</button><button class="btn" data-fechar>Cancelar</button>`);
+  const previa = () => {
+    try {
+      const n = Math.max(1, parseInt($("#p-parc").value) || 1), v = parseValor($("#p-valor").value || "0");
+      const parc = $("#p-modo").value === "total" ? cent(v / n) : v;
+      const f = faturaDaData($("#p-data").value || hojeISO(), d);
+      $("#p-prev").textContent = v > 0 ? `${n > 1 ? `${n}x de ${brl(parc)}` : brl(parc)} · 1ª parcela na fatura que vence em ${dataBR(f.venc)}` : "";
+    } catch { $("#p-prev").textContent = ""; }
+  };
+  ["#p-valor", "#p-parc", "#p-modo", "#p-data"].forEach((s) => $(s).addEventListener("input", previa));
+  $("#f-ok").onclick = () => {
+    const desc = $("#p-desc").value.trim(), data = $("#p-data").value;
+    let v; try { v = parseValor($("#p-valor").value); } catch { return toast("Valor inválido"); }
+    const n = Math.max(1, Math.min(48, parseInt($("#p-parc").value) || 1));
+    if (!desc || !data || !(v > 0)) return toast("Preencha descrição, valor e data");
+    executar(() => lancarCompra(c, { desc, data, n, parcela: $("#p-modo").value === "total" ? cent(v / n) : v, cat: $("#p-cat").value }),
+      n > 1 ? `${n} parcelas lançadas` : "Compra lançada");
+  };
+}
+
+async function lancarCompra(c, { desc, data, n, parcela, cat }) {
+  const dias = diasCartao(c), base = faturaDaData(data, dias), hoje = hojeISO(), grupo = uuid();
+  const existentes = new Map((E.todas?.faturas || []).filter((f) => f.conta_id === c.id).map((f) => [f.competencia, f.id]));
+  const linhas = [];
+  for (let i = 0; i < n; i++) {
+    const venc = naData(addMeses(base.venc.slice(0, 8) + "01", i), dias.venc);
+    const fech = naData(addMeses(base.fech.slice(0, 8) + "01", i), dias.fech);
+    const comp = venc.slice(0, 7);
+    let fid = existentes.get(comp);
+    if (!fid) {
+      const status = venc < hoje ? "paga" : fech >= hoje ? "aberta" : "fechada"; // fatura passada: assume paga
+      const [nova] = await sb.inserir("faturas_cartao", [{ conta_id: c.id, competencia: comp, data_fechamento: fech,
+        data_vencimento: venc, valor_total: 0, status }]);
+      fid = nova.id; existentes.set(comp, fid);
+    }
+    linhas.push({ fatura_id: fid, pluggy_tx_id: `manual-${grupo}-${i + 1}`, data_compra: data, estabelecimento: desc,
+      categoria: cat, valor: parcela, parcela_atual: n > 1 ? i + 1 : null, total_parcelas: n > 1 ? n : null });
+  }
+  await sb.inserir("transacoes_cartao", linhas);
+}
+
+function pedirExclusaoCompra(txId) {
+  const grupo = txId.replace(/-\d+$/, "");
+  abrirFolha(`<h3>Excluir esta compra?</h3><p class="sub">Remove todas as parcelas lançadas dela.</p>
+    <button class="btn perigo" id="f-ok">Excluir compra</button><button class="btn" data-fechar>Cancelar</button>`);
+  $("#f-ok").onclick = () => executar(() => sb.excluir("transacoes_cartao", `pluggy_tx_id=like.${encodeURIComponent(grupo)}-*`), "Compra excluída");
 }
 
 function pedirEdicao(tipo, id) {
@@ -650,8 +809,12 @@ window.addEventListener("hashchange", () => irPara(location.hash.slice(1)));
 
 document.addEventListener("click", (ev) => {
   const t = ev.target.closest("[data-pagar],[data-receber],[data-limite],[data-editar],[data-seg],[data-seglanc],[data-fechar],#sair," +
-    "[data-periodo],[data-sopend],[data-linha],[data-cartao],[data-voltar],[data-segcartao],[data-fatura]");
+    "[data-periodo],[data-sopend],[data-linha],[data-cartao],[data-voltar],[data-segcartao],[data-fatura]," +
+    "[data-novocartao],[data-compra],[data-excluircompra]");
   if (!t) return;
+  if (t.dataset.novocartao !== undefined) return pedirNovoCartao();
+  if (t.dataset.compra) return pedirCompra(t.dataset.compra);
+  if (t.dataset.excluircompra) { ev.stopPropagation(); return pedirExclusaoCompra(t.dataset.excluircompra); }
   if (t.dataset.periodo) { E.periodo = t.dataset.periodo; return render(); }
   if (t.dataset.sopend !== undefined) { E.soPend = t.checked; return render(); }
   if (t.dataset.linha) { const [tp, ...id] = t.dataset.linha.split(":"); return detalheLinha(tp, id.join(":")); }

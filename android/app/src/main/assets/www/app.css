@@ -159,3 +159,7 @@ summary { font-size: 14px; color: var(--sub); cursor: pointer; }
 .compra .det { font-size: 11px; color: var(--sub); }
 .compra .v { font-weight: 700; font-size: 14px; }
 .item .barra { height: 5px; margin: 6px 0 4px; }
+
+.lixo { border: 0; background: transparent; color: var(--crit); font-size: 15px; padding: 2px 0 2px 10px; }
+.linha-topo .acao { margin: 0 0 10px; }
+input:disabled { opacity: .6; }

@@ -53,6 +53,9 @@ function categorizar(desc: string, catPluggy?: string | null): string {
   for (const [c, ps] of palavras) if (ps.some((p) => d.includes(p))) return c;
   return CATS.categoria_padrao;
 }
+// Linhas informativas que alguns bancos mandam como "transação" (não são compras)
+const ehLinhaInformativa = (desc: string) =>
+  /(total da fatura anterior|saldo (da )?fatura anterior|saldo anterior|pagamento (da )?fatura anterior)/i.test(desc);
 const ehPagamentoFatura = (desc: string, cat?: string | null) =>
   norm(cat) === "credit card payment" || ["pagamento", "pgto", "pag fatura", "pagto"].some((p) => norm(desc).includes(p));
 
@@ -135,10 +138,10 @@ async function sincronizar(db: SupabaseClient, pg: Pluggy, itens: string[], resu
           if (cd.minimumPayment != null) row.pagamento_minimo = D(cd.minimumPayment);
         }
         const conta = await chk(db.from("contas_conectadas").upsert(row, { onConflict: "pluggy_account_id" })
-          .select("id").single());
+          .select("id,dia_vencimento,dia_fechamento").single());
         resumo.contas++;
         const txs = await pg.transacoes(acc.id, desde, hoje);
-        if (cartao) await syncCartao(db, pg, conta.id, acc, txs, hoje, resumo);
+        if (cartao) await syncCartao(db, pg, conta, acc, txs, hoje, desde, resumo);
         else await syncContaCorrente(db, txs, resumo);
       } catch (e: any) {
         resumo.avisos.push(`Conta ${acc.name ?? acc.id}: ${e.message}`);
@@ -147,8 +150,9 @@ async function sincronizar(db: SupabaseClient, pg: Pluggy, itens: string[], resu
   }
 }
 
-async function syncCartao(db: SupabaseClient, pg: Pluggy, contaId: number, acc: Json, txs: Json[], hoje: string,
-  resumo: Json) {
+async function syncCartao(db: SupabaseClient, pg: Pluggy, conta: Json, acc: Json, txs: Json[], hoje: string,
+  desde: string, resumo: Json) {
+  const contaId: number = conta.id;
   const cd = acc.creditData ?? {};
   const vencAberta = dia(cd.balanceDueDate), fechAberta = dia(cd.balanceCloseDate);
   const gap = vencAberta && fechAberta ? difDias(vencAberta, fechAberta) : null;
@@ -176,7 +180,8 @@ async function syncCartao(db: SupabaseClient, pg: Pluggy, contaId: number, acc: 
       await chk(db.from("faturas_cartao").update({ status: "fechada" }).eq("id", existente).eq("status", "aberta"));
       porBill.set(b.id, existente);
     } else {
-      const n = await chk(db.from("faturas_cartao").insert({ ...dados, conta_id: contaId, competencia: c, status: "fechada" })
+      const st = venc < addDias(desde, 25) ? "paga" : "fechada"; // antigas: o pagamento ficou fora da janela lida
+      const n = await chk(db.from("faturas_cartao").insert({ ...dados, conta_id: contaId, competencia: c, status: st })
         .select("id").single());
       porComp.set(c, n.id); porBill.set(b.id, n.id);
     }
@@ -184,9 +189,19 @@ async function syncCartao(db: SupabaseClient, pg: Pluggy, contaId: number, acc: 
   }
 
   // 2) fatura de cada compra pela data de fechamento do cartão
+  const ultimoBill = bills.map((b) => dia(b.dueDate)).filter(Boolean).sort().at(-1) as string | undefined;
+  const diaVenc: number = conta.dia_vencimento ?? (ultimoBill ? Number(ultimoBill.slice(8, 10)) : 10);
+  const diaFech: number = conta.dia_fechamento ?? (((diaVenc - 7 - 1 + 31) % 31) + 1); // estimativa: 7 dias antes
+  const naData = (iso: string, d: number) => addMeses(iso.slice(0, 8) + "01", 0).slice(0, 8) +
+    String(Math.min(d, new Date(Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7), 0)).getUTCDate())).padStart(2, "0");
   async function faturaDaCompra(dt: string): Promise<number> {
     let fechamento: string | null = null, vencimento: string;
-    if (fechAberta && gap != null) {
+    if (!(fechAberta && gap != null)) {
+      fechamento = naData(dt, diaFech);
+      if (dt > fechamento) fechamento = naData(addMeses(dt.slice(0, 8) + "01", 1), diaFech);
+      const mesVenc = diaVenc > diaFech ? fechamento : addMeses(fechamento.slice(0, 8) + "01", 1);
+      vencimento = naData(mesVenc, diaVenc);
+    } else if (fechAberta && gap != null) {
       const k = (Number(dt.slice(0, 4)) - Number(fechAberta.slice(0, 4))) * 12 + Number(dt.slice(5, 7)) -
         Number(fechAberta.slice(5, 7));
       fechamento = addMeses(fechAberta, k);
@@ -195,10 +210,11 @@ async function syncCartao(db: SupabaseClient, pg: Pluggy, contaId: number, acc: 
     } else {
       vencimento = addMeses(dt.slice(0, 8) + "10", 1);
     }
-    const c = comp(vencimento);
+    const c = comp(vencimento!);
     const ex = porComp.get(c);
     if (ex) return ex;
-    const status = c === compAberta || (fechamento && fechamento >= hoje) ? "aberta" : "fechada";
+    const status = vencimento! < addDias(desde, 25) ? "paga"
+      : c === compAberta || (fechamento && fechamento >= hoje) ? "aberta" : "fechada";
     const n = await chk(db.from("faturas_cartao").insert({
       conta_id: contaId, competencia: c, data_fechamento: fechamento, data_vencimento: vencimento, valor_total: 0, status,
     }).select("id").single());
@@ -211,6 +227,7 @@ async function syncCartao(db: SupabaseClient, pg: Pluggy, contaId: number, acc: 
   const linhas: Json[] = [];
   for (const tx of txs) {
     const dt = dia(tx.date)!, desc = tx.description ?? "";
+    if (ehLinhaInformativa(desc)) continue;
     let valor = D(Math.abs(tx.amount ?? 0));
     if (tx.type === "CREDIT") {
       if (ehPagamentoFatura(desc, tx.category)) { pagamentos.push([dt, valor]); continue; }
