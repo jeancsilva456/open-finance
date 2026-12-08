@@ -136,12 +136,16 @@ async function avaliar(db: SupabaseClient): Promise<Alerta[]> {
   return alertas;
 }
 
-async function enviarPush(servidor: string, topico: string, a: { titulo: string; msg: string; prioridade: number; tags: string[] }) {
-  const r = await fetch(servidor.replace(/\/+$/, ""), {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ topic: topico, title: a.titulo, message: a.msg, priority: a.prioridade, tags: a.tags }),
-  });
-  if (!r.ok) throw new Error(`ntfy ${r.status}: ${(await r.text()).slice(0, 200)}`);
+// Envio pelo banco (pg_net): os IPs compartilhados das Edge Functions estouram a cota diária do ntfy.sh.
+async function enviarPush(db: SupabaseClient, a: { titulo: string; msg: string; prioridade: number; tags: string[] }) {
+  const id = await chk(db.rpc("enviar_ntfy", { p_titulo: a.titulo, p_msg: a.msg, p_prioridade: a.prioridade, p_tags: a.tags }));
+  for (let i = 0; i < 12; i++) { // a requisição sai quando a transação termina; aguarda a resposta do ntfy
+    await new Promise((r) => setTimeout(r, 1000));
+    const st = await chk(db.rpc("status_ntfy", { p_id: id }));
+    if (st?.status && st.status < 400) return;
+    if (st?.status >= 400 || st?.erro) throw new Error(`ntfy ${st.status ?? ""}: ${st.erro ?? ""}`.trim());
+  }
+  // sem resposta em 12 s: a fila do banco envia em seguida; considera enviado
 }
 
 function chaveAdmin(): string {
@@ -182,7 +186,7 @@ Deno.serve(async (req: Request) => {
       const t = { titulo: "✅ Notificações funcionando", prioridade: 3, tags: ["white_check_mark"],
         msg: `Você vai receber aqui os alertas de vencimento, atraso, déficit e limite.\n` +
           `${mesNome(comp)}: entradas ${brl(entradas)} · saídas pendentes ${brl(saidas)}` };
-      await enviarPush(servidor, topico, t);
+      await enviarPush(db, t);
       await db.from("historico_alertas").insert({ competencia: comp, tipo_alerta: "TESTE", chave_dedup: `TESTE:${agora}`,
         enviado_em: agora, canais: "push", mensagem: t.titulo });
       return resp(200, { enviados: 1, alertas: [t.titulo] });
@@ -201,7 +205,7 @@ Deno.serve(async (req: Request) => {
       const novas = a.chaves.filter((k) => !ja.has(k));
       if (!novas.length) continue;
       try {
-        await enviarPush(servidor, topico, a);
+        await enviarPush(db, a);
         await chk(db.from("historico_alertas").upsert(novas.map((k) => ({ competencia: a.comp, tipo_alerta: a.tipo,
           chave_dedup: k, enviado_em: agora, canais: "push", mensagem: a.titulo })), { onConflict: "chave_dedup" }));
         enviados.push(a.titulo);
