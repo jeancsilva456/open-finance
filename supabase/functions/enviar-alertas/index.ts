@@ -227,7 +227,6 @@ Deno.serve(async (req: Request) => {
 
   const corpo = await req.json().catch(() => ({}));
   await carregarPushover(db);
-  const agora = new Date().toISOString();
 
   try {
     if (corpo.modo === "teste") {
@@ -256,23 +255,26 @@ Deno.serve(async (req: Request) => {
     if (corpo.modo === "simular") {
       return resp(200, { simulacao: alertas.map((a) => ({ tipo: a.tipo, titulo: a.titulo, msg: a.msg, novos: a.chaves.length })) });
     }
-    const todas = alertas.flatMap((a) => a.chaves);
-    const ja = new Set(todas.length
-      ? (await chk(db.from("historico_alertas").select("chave_dedup").in("chave_dedup", todas))).map((r: Json) => r.chave_dedup)
-      : []);
-    const enviados: string[] = [], falhas: string[] = [];
-    for (const a of alertas as (Alerta & Json)[]) {
-      const novas = a.chaves.filter((k) => !ja.has(k));
-      if (!novas.length) continue;
-      try {
-        const canal = await enviarPush(db, a);
-        await chk(db.from("historico_alertas").upsert(novas.map((k) => ({ competencia: a.comp, tipo_alerta: a.tipo,
-          chave_dedup: k, enviado_em: agora, canais: canal, mensagem: a.titulo })), { onConflict: "chave_dedup" }));
-        enviados.push(a.titulo);
-      } catch (e: any) { falhas.push(`${a.titulo}: ${e.message}`); }
+    // Resumo diário (10h e 16h): sempre envia, mesmo que os avisos já tenham saído antes
+    const comp = hojeSP().slice(0, 7);
+    let titulo: string, msg: string;
+    if (alertas.length) {
+      titulo = `📋 Resumo de hoje · ${alertas.length === 1 ? "1 aviso" : `${alertas.length} avisos`}`;
+      msg = alertas.map((a) => `▸ ${a.titulo}\n${a.msg}`).join("\n\n");
+    } else {
+      const { entradas, saidas } = await resumoMes(db, comp);
+      titulo = "✅ Tudo em dia";
+      msg = `Nada vence nos próximos ${DIAS} dias.\n` +
+        `${mesNome(comp)}: entradas ${brl(entradas)} · saídas pendentes ${brl(saidas)}`;
     }
-    return resp(falhas.length && !enviados.length ? 502 : 200,
-      { avaliados: alertas.length, enviados: enviados.length, alertas: enviados, falhas });
+    if (msg.length > 1024) msg = msg.slice(0, 1000).replace(/\n[^\n]*$/, "") + "\n… (veja no app)";
+    const prioridade = Math.max(3, ...alertas.map((a) => a.prioridade));
+    try {
+      const canal = await enviarPush(db, { titulo, msg, prioridade, tags: ["clipboard"] });
+      return resp(200, { avaliados: alertas.length, enviados: 1, canal, alertas: [titulo] });
+    } catch (e: any) {
+      return resp(502, { avaliados: alertas.length, enviados: 0, falhas: [e.message] });
+    }
   } catch (e: any) {
     return resp(500, { erro: String(e.message ?? e) });
   }
