@@ -1,6 +1,7 @@
 // Motor de alertas -> push no celular via Pushover. Versão Edge Function de financas/alertas.py.
 // Chamada por pg_cron (x-cron-token) ou pelo app (JWT do usuário autorizado).
-// corpo: { "modo": "rotina" | "teste" | "simular" }
+// corpo: { "modo": "rotina" | "teste" | "simular" | "cobranca", "simular"?: true }
+// cobranca: a cada 2h, lembra tudo que venceu (hoje ou antes) e ainda não foi marcado como pago.
 // Canal: Pushover (config_interna pushover_token/pushover_user ou secrets); ntfy só enquanto o Pushover não estiver configurado.
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
 
@@ -17,7 +18,7 @@ const MAX_ITENS = 8;
 
 const N = (v: unknown) => Number(v ?? 0);
 const fmt = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
-const brl = (v: unknown) => fmt.format(N(v)).replace(/ /g, " ");
+const brl = (v: unknown) => fmt.format(N(v)).replace(/\u00a0/g, " ");
 const pct = (f: number) => `${(f * 100).toFixed(0)}%`;
 const dataBR = (s?: string | null) => (s ? s.slice(0, 10).split("-").reverse().join("/") : "-");
 const ddmm = (s: string) => dataBR(s).slice(0, 5);
@@ -56,7 +57,7 @@ async function resumoMes(db: SupabaseClient, comp: string) {
 }
 
 async function avaliar(db: SupabaseClient): Promise<Alerta[]> {
-  const hoje = hojeSP(), comp = hoje.slice(0, 7), lim = addDias(hoje, DIAS), mes = mesNome(comp);
+  const hoje = hojeSP(), amanha = addDias(hoje, 1), comp = hoje.slice(0, 7), lim = addDias(hoje, DIAS), mes = mesNome(comp);
   const alertas: Alerta[] = [];
   const { entradas, saidas, divPend } = await resumoMes(db, comp);
 
@@ -79,12 +80,12 @@ async function avaliar(db: SupabaseClient): Promise<Alerta[]> {
       msg: `Entradas: ${brl(entradas)}\nSaídas pendentes: ${brl(saidas)}\nSobram ${brl(entradas - saidas)} em ${mes}. Evite novas compras parceladas.` });
   }
 
-  // 2) vencimentos próximos (hoje até hoje+DIAS)
+  // 2) vencimentos próximos (amanhã até hoje+DIAS); o dia do vencimento e os atrasos ficam com a cobrança a cada 2h
   const [divV, fatV, contas] = await Promise.all([
     chk(db.from("dividas_compromissos").select("id,competencia,descricao,credor,valor,data_vencimento")
-      .eq("status", "pendente").gte("data_vencimento", hoje).lte("data_vencimento", lim)),
+      .eq("status", "pendente").gte("data_vencimento", amanha).lte("data_vencimento", lim)),
     chk(db.from("faturas_cartao").select("id,competencia,valor_total,data_vencimento,contas_conectadas(nome,instituicao)")
-      .in("status", ["aberta", "fechada"]).gte("data_vencimento", hoje).lte("data_vencimento", lim)),
+      .in("status", ["aberta", "fechada"]).gte("data_vencimento", amanha).lte("data_vencimento", lim)),
     chk(db.from("contas_conectadas").select("id,nome,instituicao,tipo,saldo,limite_total,limite_disponivel,manual")),
   ]);
   const venc = [
@@ -105,25 +106,7 @@ async function avaliar(db: SupabaseClient): Promise<Alerta[]> {
       _itens: venc } as Alerta & Json);
   }
 
-  // 3) contas em atraso (últimos 45 dias)
-  const desde = addDias(hoje, -45);
-  const [divA, fatA] = await Promise.all([
-    chk(db.from("dividas_compromissos").select("id,competencia,descricao,valor,data_vencimento")
-      .in("status", ["pendente", "atrasado"]).lt("data_vencimento", hoje).gte("data_vencimento", desde)),
-    chk(db.from("faturas_cartao").select("id,competencia,valor_total,data_vencimento,contas_conectadas(nome,instituicao)")
-      .eq("status", "atrasada").gte("data_vencimento", desde)),
-  ]);
-  const atr = [
-    ...divA.map((d: Json) => ({ chave: `ATRASO:divida:${d.id}:${d.data_vencimento}`, v: d.data_vencimento, valor: N(d.valor), nome: d.descricao })),
-    ...fatA.filter((f: Json) => N(f.valor_total) > 0).map((f: Json) => ({ chave: `ATRASO:fatura:${f.id}:${f.data_vencimento}`,
-      v: f.data_vencimento, valor: N(f.valor_total), nome: `Fatura ${nomeCartao(f.contas_conectadas)}` })),
-  ].sort((a, b) => a.v.localeCompare(b.v));
-  if (atr.length) {
-    alertas.push({ tipo: "ATRASO", chaves: atr.map((i) => i.chave), comp, prioridade: 4, tags: ["exclamation"],
-      titulo: `${atr.length === 1 ? "1 conta em atraso" : `${atr.length} contas em atraso`} · ${brl(atr.reduce((s, i) => s + i.valor, 0))}`,
-      msg: listar(atr.map((i) => `• venceu ${ddmm(i.v)}: ${i.nome} ${brl(i.valor)}`)) +
-        "\n\nSe já pagou, marque como paga no app.", _itens: atr } as Alerta & Json);
-  }
+  // 3) atrasos: cobertos pela cobrança a cada 2h (modo "cobranca")
 
   // 4) cartões perto do limite
   for (const c of contas.filter((x: Json) => x.tipo === "CREDIT_CARD" && N(x.limite_total) > 0 && x.limite_disponivel != null)) {
@@ -135,6 +118,38 @@ async function avaliar(db: SupabaseClient): Promise<Alerta[]> {
     }
   }
   return alertas;
+}
+
+/** Cobrança: tudo que vence hoje ou já venceu (últimos 45 dias) e não está pago. */
+async function cobranca(db: SupabaseClient): Promise<(Msg & { comp: string; qtd: number }) | null> {
+  const hoje = hojeSP(), desde = addDias(hoje, -45);
+  const [divs, fats, contas] = await Promise.all([
+    chk(db.from("dividas_compromissos").select("id,descricao,credor,valor,data_vencimento")
+      .in("status", ["pendente", "atrasado"]).gte("data_vencimento", desde).lte("data_vencimento", hoje)),
+    chk(db.from("faturas_cartao").select("id,valor_total,data_vencimento,contas_conectadas(nome,instituicao)")
+      .in("status", ["aberta", "fechada", "atrasada"]).gte("data_vencimento", desde).lte("data_vencimento", hoje)),
+    chk(db.from("contas_conectadas").select("tipo,saldo")),
+  ]);
+  const itens = [
+    ...divs.map((d: Json) => ({ v: d.data_vencimento, valor: N(d.valor), nome: d.descricao + (d.credor ? ` (${d.credor})` : "") })),
+    ...fats.filter((f: Json) => N(f.valor_total) > 0).map((f: Json) => ({ v: f.data_vencimento, valor: N(f.valor_total),
+      nome: `Fatura ${nomeCartao(f.contas_conectadas)}` })),
+  ].sort((a, b) => a.v.localeCompare(b.v));
+  if (!itens.length) return null;
+  const total = itens.reduce((s, i) => s + i.valor, 0);
+  const cc = contas.filter((c: Json) => c.tipo === "CHECKING" && c.saldo != null);
+  const saldo = cc.length ? cc.reduce((s: number, c: Json) => s + N(c.saldo), 0) : null;
+  const linha = (i: { v: string; valor: number; nome: string }) => {
+    const d = difDias(hoje, i.v);
+    return `• ${d === 0 ? "VENCE HOJE" : `venceu ${ddmm(i.v)} (${d === 1 ? "1 dia" : `${d} dias`})`} ${i.nome}: ${brl(i.valor)}`;
+  };
+  return {
+    comp: hoje.slice(0, 7), qtd: itens.length, prioridade: 4, tags: ["bell"],
+    titulo: `🔔 ${itens.length === 1 ? "1 conta" : `${itens.length} contas`} para pagar · ${brl(total)}`,
+    msg: listar(itens.map(linha)) +
+      (saldo != null ? `\n\nSaldo em conta: ${brl(saldo)}${saldo < total ? ` (faltam ${brl(total - saldo)})` : ""}` : "") +
+      "\n\nMarque como paga no app para parar os lembretes.",
+  };
 }
 
 type Msg = { titulo: string; msg: string; prioridade: number; tags: string[] };
@@ -223,6 +238,16 @@ Deno.serve(async (req: Request) => {
       await db.from("historico_alertas").insert({ competencia: comp, tipo_alerta: "TESTE", chave_dedup: `TESTE:${agora}`,
         enviado_em: agora, canais: canal, mensagem: t.titulo });
       return resp(200, { enviados: 1, canal, alertas: [t.titulo] });
+    }
+
+    if (corpo.modo === "cobranca") {
+      const c = await cobranca(db);
+      if (!c) return resp(200, { enviados: 0, motivo: "nada vencido em aberto" });
+      if (corpo.simular) return resp(200, { simulacao: [{ tipo: "COBRANCA", titulo: c.titulo, msg: c.msg }] });
+      const canal = await enviarPush(db, c);
+      await chk(db.from("historico_alertas").insert({ competencia: c.comp, tipo_alerta: "COBRANCA", chave_dedup: `COBRANCA:${agora}`,
+        enviado_em: agora, canais: canal, mensagem: c.titulo }));
+      return resp(200, { enviados: 1, canal, alertas: [c.titulo] });
     }
 
     const alertas = await avaliar(db);
