@@ -134,7 +134,7 @@ async function carregar() {
       sb.get("faturas_cartao", `status=in.(aberta,fechada)&data_vencimento=gte.${hoje}&data_vencimento=lte.${lim}&select=*,contas_conectadas(nome,instituicao)`),
       sb.get("historico_alertas", `order=enviado_em.desc&limit=30`),
       sb.get("sync_log", `modo=eq.sync&order=id.desc&limit=1`).catch(() => []),
-      sb.get("config_interna", "chave=in.(ntfy_topico,ntfy_servidor)&select=chave,valor").catch(() => []),
+      sb.get("config_interna", "chave=in.(ntfy_topico,ntfy_servidor,push_canal)&select=chave,valor").catch(() => []),
     ]);
     E.d = { receb, dividas, faturas, contas, gastos, vencD, vencF, historico, sync: logSync[0] || null,
       push: Object.fromEntries(cfgPush.map((r) => [r.chave, r.valor])) };
@@ -613,7 +613,11 @@ function rAlertas(el) {
     ATRASO: "❗ Atraso", LIMITE_CARTAO: "💳 Limite do cartão", SEM_ENTRADAS: "💰 Sem entradas", TESTE: "✅ Teste" };
   el.innerHTML = `
     <div class="card"><h2>Notificações no celular</h2>
-      ${topico ? `<p class="mini" style="margin:0 0 8px">Os alertas chegam como notificação pelo app gratuito <strong>ntfy</strong>, mesmo com este app fechado. Todo dia às 08h12 e 18h07.</p>
+      ${E.d.push?.push_canal === "pushover" ? `
+      <p style="margin:0 0 8px">🔔 Alertas enviados pelo <strong>Pushover</strong>, todo dia às 08h12 e 18h07: vencimentos, atrasos, déficit, comprometimento da renda e limite dos cartões.</p>
+      <div class="acoes"><button class="acao" id="push-teste">Enviar teste</button>
+        <button class="acao" id="push-agora">Verificar alertas agora</button></div>`
+      : topico ? `<p class="mini" style="margin:0 0 8px">Os alertas chegam como notificação pelo app gratuito <strong>ntfy</strong>, mesmo com este app fechado. Todo dia às 08h12 e 18h07.</p>
       <ol class="passos">
         <li>Instale o ntfy: <a href="https://play.google.com/store/apps/details?id=io.heckel.ntfy">abrir na Play Store</a></li>
         <li>No ntfy, toque em <b>+</b>, cole o canal abaixo e toque em <b>Inscrever-se</b> (servidor ntfy.sh)</li>

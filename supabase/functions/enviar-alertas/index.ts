@@ -1,6 +1,7 @@
-// Motor de alertas -> push no celular via ntfy (https://ntfy.sh). Versão Edge Function de financas/alertas.py.
+// Motor de alertas -> push no celular via Pushover. Versão Edge Function de financas/alertas.py.
 // Chamada por pg_cron (x-cron-token) ou pelo app (JWT do usuário autorizado).
-// corpo: { "modo": "rotina" | "teste" }
+// corpo: { "modo": "rotina" | "teste" | "simular" }
+// Canal: Pushover (config_interna pushover_token/pushover_user ou secrets); ntfy só enquanto o Pushover não estiver configurado.
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
 
 type Json = Record<string, any>;
@@ -136,16 +137,51 @@ async function avaliar(db: SupabaseClient): Promise<Alerta[]> {
   return alertas;
 }
 
-// Envio pelo banco (pg_net): os IPs compartilhados das Edge Functions estouram a cota diária do ntfy.sh.
-async function enviarPush(db: SupabaseClient, a: { titulo: string; msg: string; prioridade: number; tags: string[] }) {
+type Msg = { titulo: string; msg: string; prioridade: number; tags: string[] };
+const limpa = (v?: string) => (v ?? "").trim().replace(/^["'\s]+|["'\s]+$/g, "");
+
+// Credenciais do Pushover: secrets PUSHOVER_TOKEN/PUSHOVER_USER ou config_interna (pushover_token/pushover_user)
+const PO = { token: "", user: "" };
+async function carregarPushover(db: SupabaseClient) {
+  const cfg = Object.fromEntries(((await db.from("config_interna").select("chave,valor")
+    .in("chave", ["pushover_token", "pushover_user"])).data || []).map((r: Json) => [r.chave, r.valor]));
+  PO.token = limpa(Deno.env.get("PUSHOVER_TOKEN")) || limpa(cfg.pushover_token);
+  PO.user = limpa(Deno.env.get("PUSHOVER_USER")) || limpa(cfg.pushover_user);
+}
+
+// Pushover: canal principal quando configurado (limite por aplicação, não por IP)
+async function enviarPushover(a: Msg) {
+  const { token, user } = PO;
+  const r = await fetch("https://api.pushover.net/1/messages.json", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token, user, title: a.titulo.slice(0, 250), message: a.msg.slice(0, 1024),
+      priority: a.prioridade >= 4 ? 1 : 0, ...(Deno.env.get("PUSHOVER_SOM") ? { sound: Deno.env.get("PUSHOVER_SOM") } : {}) }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.status !== 1) {
+    const motivo = (j.errors || []).join("; ") || "falha";
+    throw new Error(`pushover ${r.status}: ${/token/i.test(motivo) ? "API Token inválido (precisa ser o token da aplicação, começa com 'a')" : motivo}`);
+  }
+}
+
+// ntfy pelo banco (pg_net): os IPs compartilhados das Edge Functions estouram a cota diária do ntfy.sh
+async function enviarNtfy(db: SupabaseClient, a: Msg) {
   const id = await chk(db.rpc("enviar_ntfy", { p_titulo: a.titulo, p_msg: a.msg, p_prioridade: a.prioridade, p_tags: a.tags }));
-  for (let i = 0; i < 12; i++) { // a requisição sai quando a transação termina; aguarda a resposta do ntfy
+  for (let i = 0; i < 12; i++) {
     await new Promise((r) => setTimeout(r, 1000));
     const st = await chk(db.rpc("status_ntfy", { p_id: id }));
     if (st?.status && st.status < 400) return;
     if (st?.status >= 400 || st?.erro) throw new Error(`ntfy ${st.status ?? ""}: ${st.erro ?? ""}`.trim());
   }
-  // sem resposta em 12 s: a fila do banco envia em seguida; considera enviado
+}
+
+const temPushover = () => !!(PO.token && PO.user);
+
+/** Pushover é o canal único quando configurado; o ntfy só é usado enquanto o Pushover não estiver configurado. */
+async function enviarPush(db: SupabaseClient, a: Msg): Promise<string> {
+  if (temPushover()) { await enviarPushover(a); return "pushover"; }
+  await enviarNtfy(db, a);
+  return "ntfy";
 }
 
 function chaveAdmin(): string {
@@ -173,23 +209,20 @@ Deno.serve(async (req: Request) => {
   if (!origem) return resp(401, { erro: "não autorizado" });
 
   const corpo = await req.json().catch(() => ({}));
-  const cfg = Object.fromEntries((await chk(db.from("config_interna").select("chave,valor")
-    .in("chave", ["ntfy_topico", "ntfy_servidor"]))).map((r: Json) => [r.chave, r.valor]));
-  const topico = cfg.ntfy_topico, servidor = cfg.ntfy_servidor || "https://ntfy.sh";
-  if (!topico) return resp(500, { erro: "canal ntfy não configurado" });
+  await carregarPushover(db);
   const agora = new Date().toISOString();
 
   try {
     if (corpo.modo === "teste") {
       const comp = hojeSP().slice(0, 7);
       const { entradas, saidas } = await resumoMes(db, comp);
-      const t = { titulo: "✅ Notificações funcionando", prioridade: 3, tags: ["white_check_mark"],
+      const t = { titulo: temPushover() ? "✅ Pushover conectado" : "✅ Notificações funcionando", prioridade: 3, tags: ["white_check_mark"],
         msg: `Você vai receber aqui os alertas de vencimento, atraso, déficit e limite.\n` +
           `${mesNome(comp)}: entradas ${brl(entradas)} · saídas pendentes ${brl(saidas)}` };
-      await enviarPush(db, t);
+      const canal = await enviarPush(db, t);
       await db.from("historico_alertas").insert({ competencia: comp, tipo_alerta: "TESTE", chave_dedup: `TESTE:${agora}`,
-        enviado_em: agora, canais: "push", mensagem: t.titulo });
-      return resp(200, { enviados: 1, alertas: [t.titulo] });
+        enviado_em: agora, canais: canal, mensagem: t.titulo });
+      return resp(200, { enviados: 1, canal, alertas: [t.titulo] });
     }
 
     const alertas = await avaliar(db);
@@ -205,9 +238,9 @@ Deno.serve(async (req: Request) => {
       const novas = a.chaves.filter((k) => !ja.has(k));
       if (!novas.length) continue;
       try {
-        await enviarPush(db, a);
+        const canal = await enviarPush(db, a);
         await chk(db.from("historico_alertas").upsert(novas.map((k) => ({ competencia: a.comp, tipo_alerta: a.tipo,
-          chave_dedup: k, enviado_em: agora, canais: "push", mensagem: a.titulo })), { onConflict: "chave_dedup" }));
+          chave_dedup: k, enviado_em: agora, canais: canal, mensagem: a.titulo })), { onConflict: "chave_dedup" }));
         enviados.push(a.titulo);
       } catch (e: any) { falhas.push(`${a.titulo}: ${e.message}`); }
     }
