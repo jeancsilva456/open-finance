@@ -124,7 +124,7 @@ async function carregar() {
   const c = E.comp, hoje = hojeISO(), lim = iso(new Date(Date.now() + DIAS_VENC * 864e5));
   document.body.classList.add("carregando");
   try {
-    const [receb, dividas, faturas, contas, gastos, vencD, vencF, historico, logSync, cfgPush] = await Promise.all([
+    const [receb, dividas, faturas, contas, gastos, vencD, vencF, logSync] = await Promise.all([
       sb.get("recebimentos", `competencia=eq.${c}&order=data_prevista.asc.nullslast`),
       sb.get("dividas_compromissos", `competencia=eq.${c}&order=data_vencimento.asc`),
       sb.get("faturas_cartao", `competencia=eq.${c}&select=*,contas_conectadas(nome,instituicao)&order=data_vencimento.asc`),
@@ -132,16 +132,14 @@ async function carregar() {
       sb.get("transacoes_cartao", `select=categoria,valor,faturas_cartao!inner(competencia)&faturas_cartao.competencia=eq.${c}&valor=gt.0`),
       sb.get("dividas_compromissos", `status=eq.pendente&data_vencimento=gte.${hoje}&data_vencimento=lte.${lim}&order=data_vencimento.asc`),
       sb.get("faturas_cartao", `status=in.(aberta,fechada)&data_vencimento=gte.${hoje}&data_vencimento=lte.${lim}&select=*,contas_conectadas(nome,instituicao)`),
-      sb.get("historico_alertas", `order=enviado_em.desc&limit=30`),
       sb.get("sync_log", `modo=eq.sync&order=id.desc&limit=1`).catch(() => []),
-      sb.get("config_interna", "chave=in.(ntfy_topico,ntfy_servidor,push_canal)&select=chave,valor").catch(() => []),
     ]);
-    E.d = { receb, dividas, faturas, contas, gastos, vencD, vencF, historico, sync: logSync[0] || null,
-      push: Object.fromEntries(cfgPush.map((r) => [r.chave, r.valor])) };
+    E.d = { receb, dividas, faturas, contas, gastos, vencD, vencF, sync: logSync[0] || null };
     await carregarTodas();
     const syncs = contas.map((x) => x.ultima_sincronizacao).filter(Boolean).sort();
     $("#sync-info").textContent = syncs.length ? `sincronizado ${dataBR(syncs.at(-1))} ${syncs.at(-1).slice(11, 16)}` : "";
     render();
+    window.verPagamentoPendente();
   } catch (e) {
     if (e.message !== "401") toast(e.message);
   } finally {
@@ -338,7 +336,7 @@ function listaVenc(itens) {
     return `<li class="item"><div class="meio"><div class="tit">${esc(i.desc)}</div>
       <div class="det">${dataBR(i.venc)} · <span class="pill ${d <= 1 ? "hoje" : ""}">${quando(d)}</span></div></div>
       <div class="dir"><div class="v num">${brl(i.valor)}</div>
-      <button class="acao" data-pagar="${i.tipo}:${i.id}">Pagar</button></div></li>`;
+      <button class="acao" data-linha="${i.tipo}:${i.id}">Pagar</button></div></li>`;
   }).join("")}</ul>`;
 }
 
@@ -366,7 +364,7 @@ function rCartoes(el) {
         <li class="item"><div class="meio"><div class="tit">Fatura de ${compTitulo(E.comp)}</div>
         <div class="det">vence ${dataBR(f.data_vencimento)} · <span class="pill ${f.status}">${f.status}</span></div></div>
         <div class="dir"><div class="v num">${brl(f.valor_total)}</div>
-        ${f.status !== "paga" ? `<button class="acao" data-pagar="fatura:${f.id}">Pagar</button>` : ""}</div></li>`).join("")}</ul>
+        ${f.status !== "paga" ? `<button class="acao" data-linha="fatura:${f.id}">Pagar</button>` : ""}</div></li>`).join("")}</ul>
       <div class="acoes"><button class="acao" data-cartao="${c.id}">Lançamentos e parcelas ›</button>
       <button class="acao" data-compra="${c.id}">+ Lançar compra</button>
       <button class="acao" data-limite="${c.id}">Ajustar cartão</button></div>
@@ -592,6 +590,7 @@ function rLancar(el) {
         <label>Forma de pagamento<select name="forma"><option value="">—</option><option>boleto</option><option>débito automático</option><option>pix</option><option>cartão</option></select></label></div>
         <div class="linha2"><label>Parcela atual<input name="parcela" type="number" min="1" placeholder="—"></label>
         <label>Total de parcelas<input name="parcelas" type="number" min="1" placeholder="—"></label></div>
+        <label>Chave Pix (opcional)<input name="chave" placeholder="e-mail, CPF, CNPJ, celular ou aleatória" autocapitalize="off"></label>
         <label class="check"><input type="checkbox" name="recorrente"> Conta fixa todo mês</label>`
       : `<label>Categoria<input name="categoria" value="Salário"></label>
         <label class="check"><input type="checkbox" name="recorrente"> Repete todo mês</label>
@@ -608,27 +607,7 @@ function rAlertas(el) {
   const stTxt = !s ? "Nenhuma sincronização ainda." : s.status === "rodando" ? "Sincronizando agora…"
     : `${s.status === "ok" ? "✔ Concluída" : s.status === "parcial" ? "⚠ Concluída com avisos" : "✖ Falhou"} em ${dataBR(s.finalizado_em || s.iniciado_em)} ${new Date(s.finalizado_em || s.iniciado_em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
   const avisos = s?.resumo?.erro ? [s.resumo.erro] : (s?.resumo?.avisos || []);
-  const topico = E.d.push?.ntfy_topico || "";
-  const nomesAl = { DEFICIT: "🚨 Déficit", LIMITE_85: "⚠️ Comprometimento alto", VENCIMENTO_PROXIMO: "📅 Vencimento",
-    ATRASO: "❗ Atraso", LIMITE_CARTAO: "💳 Limite do cartão", SEM_ENTRADAS: "💰 Sem entradas", TESTE: "✅ Teste" };
   el.innerHTML = `
-    <div class="card"><h2>Notificações no celular</h2>
-      ${E.d.push?.push_canal === "pushover" ? `
-      <p style="margin:0 0 8px">🔔 Alertas enviados pelo <strong>Pushover</strong>, todo dia às 08h12 e 18h07: vencimentos, atrasos, déficit, comprometimento da renda e limite dos cartões.</p>
-      <div class="acoes"><button class="acao" id="push-teste">Enviar teste</button>
-        <button class="acao" id="push-agora">Verificar alertas agora</button></div>`
-      : topico ? `<p class="mini" style="margin:0 0 8px">Os alertas chegam como notificação pelo app gratuito <strong>ntfy</strong>, mesmo com este app fechado. Todo dia às 08h12 e 18h07.</p>
-      <ol class="passos">
-        <li>Instale o ntfy: <a href="https://play.google.com/store/apps/details?id=io.heckel.ntfy">abrir na Play Store</a></li>
-        <li>No ntfy, toque em <b>+</b>, cole o canal abaixo e toque em <b>Inscrever-se</b> (servidor ntfy.sh)</li>
-        <li>Volte aqui e toque em <b>Enviar teste</b></li>
-      </ol>
-      <div class="topico"><code id="topico">${esc(topico)}</code><button class="acao" id="copiar-topico">Copiar</button></div>
-      <p class="mini">Esse nome funciona como senha do canal: não compartilhe.</p>
-      <div class="acoes"><button class="acao" id="push-teste">Enviar teste</button>
-        <button class="acao" id="push-agora">Verificar alertas agora</button></div>`
-      : `<div class="vazio">Canal de notificações ainda não configurado.</div>`}
-    </div>
     <div class="card"><h2>Bancos (Open Finance)</h2>
       <div class="det">${esc(stTxt)}${s?.resumo?.contas ? ` · ${s.resumo.contas} contas, ${s.resumo.transacoes_cartao} transações` : ""}</div>
       ${avisos.length ? `<div class="aviso ${s.status === "erro" ? "crit" : "alerta"}">${avisos.slice(0, 4).map(esc).join("<br>")}</div>` : ""}
@@ -639,16 +618,112 @@ function rAlertas(el) {
       ${venc.length ? `<div class="grade2" style="margin-bottom:8px"><div class="mini">Total<b class="num">${brl(total)}</b></div>
       <div class="mini">Saldo em conta<b class="num ${saldo != null && saldo < total ? "crit" : ""}">${saldo != null ? brl(saldo) : "—"}</b></div></div>` : ""}
       ${listaVenc(venc)}</div>
+    <div class="card"><h2>Notificações</h2>
+      <p class="mini" style="margin:0">Pushover às 10h e 16h com o resumo do dia. No dia do vencimento, um aviso por conta a cada 2h
+      (08h às 22h), com o botão <strong>Pagar no Mercado Pago</strong>, até você marcar como paga.</p></div>
     ${atras.length ? `<div class="card"><h2 class="crit">Em atraso</h2><ul class="lista">${atras.map((d) => `
       <li class="item"><div class="meio"><div class="tit">${esc(d.descricao)}</div><div class="det">venceu ${dataBR(d.data_vencimento)}</div></div>
-      <div class="dir"><div class="v num">${brl(d.valor)}</div><button class="acao" data-pagar="divida:${d.id}">Pagar</button></div></li>`).join("")}</ul></div>` : ""}
-    <div class="card"><h2>Alertas enviados</h2>${E.d.historico.length ? `<ul class="lista">${E.d.historico.map((h) => `
-      <li class="item"><div class="meio"><div class="tit">${nomesAl[h.tipo_alerta] || h.tipo_alerta}</div>${h.mensagem ? `<div class="det">${esc(h.mensagem)}</div>` : ""}
-      <div class="det">${dataBR(h.enviado_em)} ${String(h.enviado_em).slice(11, 16)} · ${esc(h.canais || "")}</div></div>
-      <div class="dir det">${esc(h.competencia)}</div></li>`).join("")}</ul>` : `<div class="vazio">Nenhum alerta enviado ainda.</div>`}
-    </div>
+      <div class="dir"><div class="v num">${brl(d.valor)}</div><button class="acao" data-linha="divida:${d.id}">Pagar</button></div></li>`).join("")}</ul></div>` : ""}
     <button class="btn perigo" id="sair">Sair (${esc(sb.sessao?.email || "")})</button>`;
 }
+
+
+/* ------------------------------------------------------------------ Pix */
+/** Normaliza a chave Pix (e-mail, CPF, CNPJ, celular ou chave aleatória). Lança erro se não reconhecer. */
+function cpfValido(c) {
+  if (!/^\d{11}$/.test(c) || /^(\d)\1+$/.test(c)) return false;
+  const dv = (n) => { let s = 0; for (let i = 0; i < n; i++) s += +c[i] * (n + 1 - i); const r = (s * 10) % 11; return r === 10 ? 0 : r; };
+  return dv(9) === +c[9] && dv(10) === +c[10];
+}
+function normalizarChavePix(t) {
+  t = String(t || "").trim();
+  if (!t) return "";
+  if (t.includes("@")) return t.toLowerCase();
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(t)) return t.toLowerCase();
+  const d = t.replace(/\D/g, "");
+  if (t.startsWith("+")) return "+" + d;
+  if (d.length === 14) return d;                                  // CNPJ
+  if (d.length === 11) return cpfValido(d) && !/[()\s]/.test(t) ? d : "+55" + d;  // CPF ou celular com DDD
+  if (d.length === 10) return "+55" + d;                          // fixo com DDD
+  if (d.length === 13 && d.startsWith("55")) return "+" + d;
+  throw new Error("Chave Pix não reconhecida (use e-mail, CPF, CNPJ, celular com DDD ou chave aleatória)");
+}
+const pixTexto = (s, max) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "")
+  .replace(/[^A-Za-z0-9 ]/g, " ").replace(/\s+/g, " ").trim().toUpperCase().slice(0, max);
+function crc16(str) {
+  let crc = 0xffff;
+  for (let i = 0; i < str.length; i++) {
+    crc ^= str.charCodeAt(i) << 8;
+    for (let b = 0; b < 8; b++) crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+  }
+  return crc.toString(16).toUpperCase().padStart(4, "0");
+}
+/** Pix copia e cola (BR Code estático do Banco Central) com chave e valor. */
+function gerarPixCopiaCola(chave, valor, nome, cidade = "BRASIL") {
+  const f = (id, v) => id + String(v.length).padStart(2, "0") + v;
+  const corpo = f("00", "01") + f("01", "11") + f("26", f("00", "br.gov.bcb.pix") + f("01", chave)) +
+    f("52", "0000") + f("53", "986") + (num(valor) > 0 ? f("54", num(valor).toFixed(2)) : "") + f("58", "BR") +
+    f("59", pixTexto(nome, 25) || "RECEBEDOR") + f("60", pixTexto(cidade, 15) || "BRASIL") + f("62", f("05", "***")) + "6304";
+  return corpo + crc16(corpo);
+}
+/** Código Pix de uma dívida/fatura: o colado no app ou, se houver chave fixa, gerado com o valor. */
+function codigoPix(tipo, it) {
+  if (!it) return null;
+  if (it.pix_codigo) return it.pix_codigo.trim();
+  if (tipo === "divida" && it.pix_chave) return gerarPixCopiaCola(it.pix_chave, it.valor, it.credor || it.descricao);
+  return null;
+}
+
+/** Botão "Pagar no Mercado Pago": copia o Pix (se houver) e abre o Mercado Pago. */
+async function pagarNoMercadoPago(tipo, id) {
+  const it = acharPorId(tipo === "fatura" ? todasFaturas() : todasDividas(), id);
+  if (!it) return toast("Conta não encontrada");
+  let codigo = null;
+  try { codigo = codigoPix(tipo, it); } catch (e) { toast(e.message); }
+  let copiado = false;
+  if (codigo) {
+    if (window.Nativo?.copiar) copiado = window.Nativo.copiar(codigo);
+    else { try { await navigator.clipboard.writeText(codigo); copiado = true; } catch { /* sem área de transferência */ } }
+  }
+  const nome = tipo === "fatura" ? `Fatura ${nomeCartao(it.contas_conectadas || E.d.contas.find((c) => c.id === it.conta_id))}` : it.descricao;
+  const valor = tipo === "fatura" ? it.valor_total : it.valor;
+  abrirFolha(`<h3>${esc(nome)}</h3><p class="sub">${brl(valor)} · vence ${dataBR(it.data_vencimento)}</p>
+    ${copiado ? `<div class="aviso ok">✔ Código Pix copiado. No Mercado Pago: <strong>Pix › Pix copia e cola</strong> e cole.</div>`
+      : tipo === "fatura" ? `<div class="aviso">No Mercado Pago: <strong>Contas e serviços › A pagar</strong>. A fatura aparece lá com "Boletos em seu nome" ativado.</div>`
+      : `<div class="aviso">Esta conta não tem chave Pix cadastrada. Pague pelo boleto em <strong>Contas e serviços › A pagar</strong> ou cadastre a chave em Editar.</div>`}
+    ${codigo ? `<details class="pix"><summary>Ver código</summary><code>${esc(codigo)}</code></details>` : ""}
+    <p class="mini">Depois de pagar, marque aqui para parar os lembretes.</p>
+    <button class="btn primario" id="mp-pago">Já paguei · marcar como paga</button>
+    <button class="btn" id="mp-abrir">Abrir o Mercado Pago de novo</button>
+    ${!codigo ? `<button class="btn" id="mp-editar">${tipo === "fatura" ? "Colar código Pix da fatura" : "Cadastrar chave Pix"}</button>` : ""}
+    <button class="btn" data-fechar>Fechar</button>`);
+  const abrir = () => {
+    if (window.Nativo?.abrirMercadoPago) { if (!window.Nativo.abrirMercadoPago()) toast("Mercado Pago não instalado — abrindo a Play Store"); }
+    else toast("Abra o app do Mercado Pago");
+  };
+  $("#mp-pago").onclick = () => pedirPagamento(tipo, id);
+  $("#mp-abrir").onclick = () => { if (codigo && window.Nativo?.copiar) window.Nativo.copiar(codigo); abrir(); };
+  const ed = $("#mp-editar"); if (ed) ed.onclick = () => (tipo === "fatura" ? editarFatura(id) : editarDivida(id));
+  abrir();
+}
+
+/** Link do alerta do Pushover (financas://pagar/<tipo>/<id>): abre o pagamento direto. */
+let pagamentoLink = null;
+window.verPagamentoPendente = function () {
+  const p = window.Nativo?.pagamentoPendente?.();
+  if (p) pagamentoLink = p;
+  if (!pagamentoLink || !E.todas || $("#app").hidden) return;
+  const [tipo, id] = pagamentoLink.split(":");
+  pagamentoLink = null;
+  E.segContas = "dividas";
+  if (location.hash !== "#contas") location.hash = "#contas";
+  const it = acharPorId(tipo === "fatura" ? todasFaturas() : todasDividas(), id);
+  if (!it) return toast("Essa conta não foi encontrada");
+  if ((tipo === "fatura" && it.status === "paga") || (tipo === "divida" && it.status === "pago")) {
+    detalheLinha(tipo, id); return toast("Essa conta já está marcada como paga");
+  }
+  pagarNoMercadoPago(tipo, id);
+};
 
 /* ------------------------------------------------------------------ ações */
 function abrirFolha(html) { $("#folha-conteudo").innerHTML = html; $("#folha").hidden = false; }
@@ -853,10 +928,13 @@ function acoesDivida(id) {
   const st = statusEfetivo(d.status, d.data_vencimento);
   abrirFolha(`<h3>${esc(d.descricao)}${d.total_parcelas ? ` (${d.parcela_atual}/${d.total_parcelas})` : ""}</h3>
     <p class="sub">${brl(d.valor)} · vence ${dataBR(d.data_vencimento)} · <span class="pill ${st}">${st}</span>${d.credor ? ` · ${esc(d.credor)}` : ""}</p>
-    ${d.status !== "pago" ? `<button class="btn primario" id="a-pagar">Pagar</button>` : `<button class="btn" id="a-reabrir">Desfazer pagamento</button>`}
+    ${d.status !== "pago" ? `<button class="btn primario" id="a-mp">Pagar no Mercado Pago</button>
+      <button class="btn" id="a-pagar">Marcar como paga</button>` : `<button class="btn" id="a-reabrir">Desfazer pagamento</button>`}
+    ${d.pix_chave ? `<p class="mini">Chave Pix: ${esc(d.pix_chave)}</p>` : ""}
     <button class="btn" id="a-editar">Editar</button>
     <button class="btn perigo" id="a-excluir">Excluir</button>`);
   const pg = $("#a-pagar"); if (pg) pg.onclick = () => pedirPagamento("divida", id);
+  const mp = $("#a-mp"); if (mp) mp.onclick = () => pagarNoMercadoPago("divida", id);
   const ra = $("#a-reabrir"); if (ra) ra.onclick = () => executar(() => sb.atualizar("dividas_compromissos", `id=eq.${id}`,
     { status: "pendente", data_pagamento: null }), "Pagamento desfeito");
   $("#a-editar").onclick = () => editarDivida(id);
@@ -872,6 +950,9 @@ function editarDivida(id) {
     <div class="linha2"><label>Juros % ao mês<input id="e-juros" inputmode="decimal" value="${num(d.taxa_juros_mensal) ? vEd(d.taxa_juros_mensal) : ""}" placeholder="0"></label>
     <label>Credor<input id="e-credor" value="${esc(d.credor || "")}"></label></div>
     <label>Categoria<input id="e-cat" value="${esc(d.categoria || "")}"></label>
+    <label>Chave Pix fixa (opcional)<input id="e-chave" value="${esc(d.pix_chave || "")}" placeholder="e-mail, CPF, CNPJ, celular ou aleatória" autocapitalize="off"></label>
+    <label>Pix copia e cola deste mês (opcional)<textarea id="e-pixcod" rows="2" placeholder="Cole aqui se a conta tiver um código próprio">${esc(d.pix_codigo || "")}</textarea></label>
+    <p class="mini">Com a chave fixa, o app gera o Pix com o valor da conta todo mês.</p>
     ${d.grupo_id ? `<label class="check"><input type="checkbox" id="e-todas" checked> Aplicar valor e juros às próximas parcelas</label>` : ""}
     ${d.recorrente ? `<p class="mini">Conta fixa: o novo valor passa a valer para os próximos meses.</p>` : ""}
     <button class="btn primario" id="f-ok">Salvar</button><button class="btn" data-fechar>Cancelar</button>`);
@@ -880,10 +961,20 @@ function editarDivida(id) {
     try { valor = parseValor($("#e-valor").value); juros = $("#e-juros").value ? parseValor($("#e-juros").value) : 0; }
     catch { return toast("Valor inválido"); }
     const data = $("#e-data").value;
+    let pix = {};
+    try {
+      const chave = normalizarChavePix($("#e-chave").value), cod = $("#e-pixcod").value.replace(/\s+/g, "");
+      if (cod && !/^000201/.test(cod)) throw new Error("O código colado não parece um Pix copia e cola");
+      if (chave !== (d.pix_chave || "") || cod !== (d.pix_codigo || "")) pix = { pix_chave: chave || null, pix_codigo: cod || null };
+    } catch (e) { return toast(e.message); }
     executar(async () => {
       await sb.atualizar("dividas_compromissos", `id=eq.${id}`, { descricao: $("#e-desc").value.trim() || d.descricao, valor,
         data_vencimento: data, competencia: compDe(data), taxa_juros_mensal: juros, credor: $("#e-credor").value.trim() || null,
-        categoria: $("#e-cat").value.trim() || d.categoria });
+        categoria: $("#e-cat").value.trim() || d.categoria, ...pix });
+      if (d.recorrente && "pix_chave" in pix) { // a chave fixa vale também para os próximos meses já lançados
+        await sb.atualizar("dividas_compromissos", `descricao=eq.${encodeURIComponent(d.descricao)}&recorrente=is.true&data_vencimento=gt.${data}&status=neq.pago`,
+          { pix_chave: pix.pix_chave });
+      }
       if (d.grupo_id && $("#e-todas")?.checked) {
         await sb.atualizar("dividas_compromissos", `grupo_id=eq.${d.grupo_id}&data_vencimento=gt.${data}&status=neq.pago`,
           { valor, taxa_juros_mensal: juros });
@@ -899,10 +990,12 @@ function acoesFatura(id) {
   const nome = nomeCartao(f.contas_conectadas || E.d.contas.find((c) => c.id === f.conta_id));
   abrirFolha(`<h3>Fatura ${esc(nome)}</h3>
     <p class="sub">${compTitulo(f.competencia)} · vence ${dataBR(f.data_vencimento)} · ${brl(f.valor_total)}${f.valor_manual != null ? " (ajustado)" : ""}</p>
-    ${f.status !== "paga" ? `<button class="btn primario" id="a-pagar">Pagar</button>` : `<button class="btn" id="a-reabrir">Desfazer pagamento</button>`}
-    <button class="btn" id="a-editar">Editar valor da fatura</button>
+    ${f.status !== "paga" ? `<button class="btn primario" id="a-mp">Pagar no Mercado Pago</button>
+      <button class="btn" id="a-pagar">Marcar como paga</button>` : `<button class="btn" id="a-reabrir">Desfazer pagamento</button>`}
+    <button class="btn" id="a-editar">Editar fatura</button>
     <button class="btn" id="a-ver">Ver lançamentos</button>`);
   const pg = $("#a-pagar"); if (pg) pg.onclick = () => pedirPagamento("fatura", id);
+  const mp = $("#a-mp"); if (mp) mp.onclick = () => pagarNoMercadoPago("fatura", id);
   const ra = $("#a-reabrir"); if (ra) ra.onclick = () => executar(() => sb.atualizar("faturas_cartao", `id=eq.${id}`,
     { status: f.data_vencimento < hojeISO() ? "atrasada" : "fechada" }), "Pagamento desfeito");
   $("#a-editar").onclick = () => editarFatura(id);
@@ -911,16 +1004,22 @@ function acoesFatura(id) {
 
 function editarFatura(id) {
   const f = acharPorId(todasFaturas(), id);
-  abrirFolha(`<h3>Valor da fatura</h3>
+  abrirFolha(`<h3>Editar fatura</h3>
     <p class="sub">${compTitulo(f.competencia)}. O valor que você informar fica fixo, mesmo depois das sincronizações.</p>
     <label>Valor total<input id="e-valor" inputmode="decimal" value="${vEd(f.valor_total)}"></label>
     <label>Vencimento<input type="date" id="e-data" value="${(f.data_vencimento || "").slice(0, 10)}"></label>
+    <label>Pix copia e cola da fatura (opcional)<textarea id="e-pixcod" rows="2" placeholder="Sem código, o botão Pagar abre o Mercado Pago em A pagar">${esc(f.pix_codigo || "")}</textarea></label>
     <button class="btn primario" id="f-ok">Salvar</button>
     ${f.valor_manual != null ? `<button class="btn" id="e-auto">Voltar ao valor ${f.pluggy_bill_id ? "do banco" : "calculado pelas compras"}</button>` : ""}
     <button class="btn" data-fechar>Cancelar</button>`);
   $("#f-ok").onclick = () => {
     let v; try { v = parseValor($("#e-valor").value); } catch { return toast("Valor inválido"); }
-    executar(() => sb.atualizar("faturas_cartao", `id=eq.${id}`, { valor_manual: v, data_vencimento: $("#e-data").value }), "Fatura atualizada");
+    const cod = $("#e-pixcod").value.replace(/\s+/g, "");
+    if (cod && !/^000201/.test(cod)) return toast("O código colado não parece um Pix copia e cola");
+    const dados = { data_vencimento: $("#e-data").value };
+    if (cent(v) !== cent(f.valor_total) || f.valor_manual != null) dados.valor_manual = v;
+    if (cod !== (f.pix_codigo || "")) dados.pix_codigo = cod || null;
+    executar(() => sb.atualizar("faturas_cartao", `id=eq.${id}`, dados), "Fatura atualizada");
   };
   const au = $("#e-auto");
   if (au) au.onclick = () => executar(() => sb.atualizar("faturas_cartao", `id=eq.${id}`, { valor_manual: null }),
@@ -1016,6 +1115,7 @@ async function salvarLancamento(form) {
   const total = parseInt(f.get("parcelas")) || null, inicio = parseInt(f.get("parcela")) || 1;
   if (total && inicio > total) throw new Error("Parcela atual maior que o total");
   const juros = f.get("juros") ? parseValor(f.get("juros")) : 0, grupo = total ? uuid() : null;
+  const chave = normalizarChavePix(f.get("chave"));
   const linhas = [];
   for (let p = total ? inicio : 1, i = 0; p <= (total || 1); p++, i++) {
     const venc = addMeses(data, i);
@@ -1023,7 +1123,7 @@ async function salvarLancamento(form) {
       competencia: compDe(venc), descricao: f.get("descricao").trim(), categoria: f.get("categoria") || "Dívidas",
       credor: f.get("credor") || null, valor, data_vencimento: venc, parcela_atual: total ? p : null, total_parcelas: total,
       taxa_juros_mensal: juros, forma_pagamento: f.get("forma") || null, status: "pendente",
-      recorrente: !total && f.get("recorrente") === "on", grupo_id: grupo,
+      recorrente: !total && f.get("recorrente") === "on", grupo_id: grupo, ...(chave ? { pix_chave: chave } : {}),
     });
   }
   await sb.inserir("dividas_compromissos", linhas);
@@ -1101,35 +1201,6 @@ async function sincronizarAgora(btn) {
   await carregar();
 }
 document.addEventListener("click", (ev) => { const b = ev.target.closest("#sincronizar"); if (b) sincronizarAgora(b); });
-
-async function chamarAlertas(modo, btn) {
-  const txt = btn.textContent; btn.disabled = true; btn.textContent = "Enviando…";
-  try {
-    await sb.garantirToken();
-    const { url, key } = sb.cfg();
-    const r = await fetch(`${url}/functions/v1/enviar-alertas`, {
-      method: "POST", headers: { apikey: key, Authorization: `Bearer ${sb.sessao.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ modo }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.erro || (j.falhas || [])[0] || `Erro ${r.status}`);
-    toast(modo === "teste" ? "Teste enviado — confira as notificações" : j.enviados ? `${j.enviados} alerta(s) enviado(s)` : "Nenhum alerta novo agora");
-    await carregar();
-  } catch (e) { if (e.message !== "401") toast(e.message); }
-  finally { btn.disabled = false; btn.textContent = txt; }
-}
-document.addEventListener("click", async (ev) => {
-  const b = ev.target.closest("#push-teste,#push-agora,#copiar-topico");
-  if (!b) return;
-  if (b.id === "push-teste") return chamarAlertas("teste", b);
-  if (b.id === "push-agora") return chamarAlertas("rotina", b);
-  const topico = $("#topico").textContent;
-  try { await navigator.clipboard.writeText(topico); toast("Canal copiado"); }
-  catch {
-    const r = document.createRange(); r.selectNodeContents($("#topico"));
-    const s = getSelection(); s.removeAllRanges(); s.addRange(r); toast("Selecionado — toque em Copiar do Android");
-  }
-});
 
 document.addEventListener("input", (ev) => {
   if (ev.target.id !== "busca-lanc") return;

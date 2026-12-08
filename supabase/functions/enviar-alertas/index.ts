@@ -120,39 +120,37 @@ async function avaliar(db: SupabaseClient): Promise<Alerta[]> {
   return alertas;
 }
 
-/** Cobrança: tudo que vence hoje ou já venceu (últimos 45 dias) e não está pago. */
-async function cobranca(db: SupabaseClient): Promise<(Msg & { comp: string; qtd: number }) | null> {
+/** Cobrança: um aviso por conta que vence hoje ou já venceu (últimos 45 dias) e não está paga,
+ *  com o botão "Pagar no Mercado Pago" (abre o app Finanças em financas://pagar/<tipo>/<id>). */
+async function cobranca(db: SupabaseClient): Promise<(Msg & { comp: string; chave: string })[]> {
   const hoje = hojeSP(), desde = addDias(hoje, -45);
-  const [divs, fats, contas] = await Promise.all([
-    chk(db.from("dividas_compromissos").select("id,descricao,credor,valor,data_vencimento")
+  const [divs, fats] = await Promise.all([
+    chk(db.from("dividas_compromissos").select("*")
       .in("status", ["pendente", "atrasado"]).gte("data_vencimento", desde).lte("data_vencimento", hoje)),
-    chk(db.from("faturas_cartao").select("id,valor_total,data_vencimento,contas_conectadas(nome,instituicao)")
+    chk(db.from("faturas_cartao").select("*,contas_conectadas(nome,instituicao)")
       .in("status", ["aberta", "fechada", "atrasada"]).gte("data_vencimento", desde).lte("data_vencimento", hoje)),
-    chk(db.from("contas_conectadas").select("tipo,saldo")),
   ]);
   const itens = [
-    ...divs.map((d: Json) => ({ v: d.data_vencimento, valor: N(d.valor), nome: d.descricao + (d.credor ? ` (${d.credor})` : "") })),
-    ...fats.filter((f: Json) => N(f.valor_total) > 0).map((f: Json) => ({ v: f.data_vencimento, valor: N(f.valor_total),
-      nome: `Fatura ${nomeCartao(f.contas_conectadas)}` })),
+    ...divs.map((d: Json) => ({ tipo: "divida", id: d.id, v: d.data_vencimento, valor: N(d.valor),
+      nome: d.descricao + (d.credor ? ` (${d.credor})` : ""), pix: !!(d.pix_chave || d.pix_codigo) })),
+    ...fats.filter((f: Json) => N(f.valor_total) > 0).map((f: Json) => ({ tipo: "fatura", id: f.id, v: f.data_vencimento,
+      valor: N(f.valor_total), nome: `Fatura ${nomeCartao(f.contas_conectadas)}`, pix: !!f.pix_codigo })),
   ].sort((a, b) => a.v.localeCompare(b.v));
-  if (!itens.length) return null;
-  const total = itens.reduce((s, i) => s + i.valor, 0);
-  const cc = contas.filter((c: Json) => c.tipo === "CHECKING" && c.saldo != null);
-  const saldo = cc.length ? cc.reduce((s: number, c: Json) => s + N(c.saldo), 0) : null;
-  const linha = (i: { v: string; valor: number; nome: string }) => {
+  return itens.map((i) => {
     const d = difDias(hoje, i.v);
-    return `• ${d === 0 ? "VENCE HOJE" : `venceu ${ddmm(i.v)} (${d === 1 ? "1 dia" : `${d} dias`})`} ${i.nome}: ${brl(i.valor)}`;
-  };
-  return {
-    comp: hoje.slice(0, 7), qtd: itens.length, prioridade: 4, tags: ["bell"],
-    titulo: `🔔 ${itens.length === 1 ? "1 conta" : `${itens.length} contas`} para pagar · ${brl(total)}`,
-    msg: listar(itens.map(linha)) +
-      (saldo != null ? `\n\nSaldo em conta: ${brl(saldo)}${saldo < total ? ` (faltam ${brl(total - saldo)})` : ""}` : "") +
-      "\n\nMarque como paga no app para parar os lembretes.",
-  };
+    const como = i.pix ? "O botão copia o Pix e abre o Mercado Pago."
+      : i.tipo === "fatura" ? "O botão abre o Mercado Pago: a fatura está em Contas e serviços › A pagar."
+      : "O botão abre o Mercado Pago (Contas e serviços › A pagar).";
+    return {
+      comp: i.v.slice(0, 7), chave: `${i.tipo}:${i.id}`, prioridade: 4, tags: ["bell"],
+      titulo: `🔔 ${d === 0 ? "Vence HOJE" : `Venceu há ${d === 1 ? "1 dia" : `${d} dias`}`}: ${i.nome} · ${brl(i.valor)}`,
+      msg: `${i.nome}\n${brl(i.valor)} · vencimento ${ddmm(i.v)}\n\n${como}\nDepois, marque como paga no app para parar os lembretes.`,
+      url: `financas://pagar/${i.tipo}/${i.id}`, url_title: "💸 Pagar no Mercado Pago",
+    };
+  });
 }
 
-type Msg = { titulo: string; msg: string; prioridade: number; tags: string[] };
+type Msg = { titulo: string; msg: string; prioridade: number; tags: string[]; url?: string; url_title?: string };
 const limpa = (v?: string) => (v ?? "").trim().replace(/^["'\s]+|["'\s]+$/g, "");
 
 // Credenciais do Pushover: secrets PUSHOVER_TOKEN/PUSHOVER_USER ou config_interna (pushover_token/pushover_user)
@@ -170,7 +168,7 @@ async function enviarPushover(a: Msg) {
   const r = await fetch("https://api.pushover.net/1/messages.json", {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ token, user, title: a.titulo.slice(0, 250), message: a.msg.slice(0, 1024),
-      priority: a.prioridade >= 4 ? 1 : 0, ...(Deno.env.get("PUSHOVER_SOM") ? { sound: Deno.env.get("PUSHOVER_SOM") } : {}) }),
+      priority: a.prioridade >= 4 ? 1 : 0, ...(a.url ? { url: a.url.slice(0, 512), url_title: (a.url_title ?? "").slice(0, 100) } : {}), ...(Deno.env.get("PUSHOVER_SOM") ? { sound: Deno.env.get("PUSHOVER_SOM") } : {}) }),
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok || j.status !== 1) {
@@ -235,19 +233,18 @@ Deno.serve(async (req: Request) => {
         msg: `Você vai receber aqui os alertas de vencimento, atraso, déficit e limite.\n` +
           `${mesNome(comp)}: entradas ${brl(entradas)} · saídas pendentes ${brl(saidas)}` };
       const canal = await enviarPush(db, t);
-      await db.from("historico_alertas").insert({ competencia: comp, tipo_alerta: "TESTE", chave_dedup: `TESTE:${agora}`,
-        enviado_em: agora, canais: canal, mensagem: t.titulo });
       return resp(200, { enviados: 1, canal, alertas: [t.titulo] });
     }
 
     if (corpo.modo === "cobranca") {
-      const c = await cobranca(db);
-      if (!c) return resp(200, { enviados: 0, motivo: "nada vencido em aberto" });
-      if (corpo.simular) return resp(200, { simulacao: [{ tipo: "COBRANCA", titulo: c.titulo, msg: c.msg }] });
-      const canal = await enviarPush(db, c);
-      await chk(db.from("historico_alertas").insert({ competencia: c.comp, tipo_alerta: "COBRANCA", chave_dedup: `COBRANCA:${agora}`,
-        enviado_em: agora, canais: canal, mensagem: c.titulo }));
-      return resp(200, { enviados: 1, canal, alertas: [c.titulo] });
+      const msgs = await cobranca(db);
+      if (!msgs.length) return resp(200, { enviados: 0, motivo: "nada vencido em aberto" });
+      if (corpo.simular) return resp(200, { simulacao: msgs.map((m) => ({ tipo: "COBRANCA", titulo: m.titulo, msg: m.msg, url: m.url })) });
+      const enviados: string[] = [], falhas: string[] = [];
+      for (const m of msgs) {
+        try { await enviarPush(db, m); enviados.push(m.titulo); } catch (e: any) { falhas.push(`${m.titulo}: ${e.message}`); }
+      }
+      return resp(falhas.length && !enviados.length ? 502 : 200, { enviados: enviados.length, alertas: enviados, falhas });
     }
 
     const alertas = await avaliar(db);

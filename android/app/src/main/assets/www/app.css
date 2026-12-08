@@ -26,9 +26,9 @@ button, input, select { font: inherit; color: inherit; }
 .login-box h1 { margin: 16px 0 4px; font-size: 26px; }
 .sub { color: var(--sub); margin: 0 0 20px; }
 label { display: block; font-size: 13px; color: var(--sub); margin: 12px 0 0; }
-input, select { display: block; width: 100%; margin-top: 6px; padding: 12px 14px; border-radius: 12px;
+input, select, textarea { display: block; width: 100%; margin-top: 6px; padding: 12px 14px; border-radius: 12px;
   border: 1px solid var(--linha); background: var(--card); font-size: 16px; }
-input:focus, select:focus { outline: 2px solid var(--pri); border-color: transparent; }
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--pri); border-color: transparent; }
 details { border: 1px solid var(--linha); border-radius: 12px; padding: 10px 14px; margin-bottom: 8px; }
 summary { font-size: 14px; color: var(--sub); cursor: pointer; }
 .erro { color: var(--crit); min-height: 20px; font-size: 14px; }
@@ -198,3 +198,9 @@ li.item[data-editar] { cursor: pointer; }
 .topico { display: flex; align-items: center; gap: 8px; background: var(--trilho); border-radius: 12px; padding: 8px 10px; }
 .topico code { flex: 1; font-size: 13px; word-break: break-all; user-select: all; }
 .topico .acao { margin: 0; }
+.aviso:not(.crit):not(.alerta) { background: color-mix(in srgb, var(--linha) 60%, transparent); margin: 0 0 10px; }
+.aviso.ok { background: color-mix(in srgb, #16a34a 14%, transparent); }
+textarea { font-size: 14px; resize: vertical; }
+details.pix { margin: 0 0 8px; font-size: 13px; }
+details.pix code { display: block; word-break: break-all; font-size: 11px; padding: 8px; margin-top: 6px; border-radius: 8px;
+  background: color-mix(in srgb, currentColor 8%, transparent); }
