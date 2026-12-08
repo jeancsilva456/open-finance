@@ -122,9 +122,13 @@ async function avaliar(db: SupabaseClient): Promise<Alerta[]> {
 
 /** Cobrança: um aviso por conta que vence hoje ou já venceu (últimos 45 dias) e não está paga,
  *  com o botão "Pagar no Mercado Pago" (abre o app Finanças em financas://pagar/<tipo>/<id>). */
-async function cobranca(db: SupabaseClient): Promise<(Msg & { comp: string; chave: string })[]> {
+async function cobranca(db: SupabaseClient, alvo?: string): Promise<(Msg & { comp: string; chave: string })[]> {
   const hoje = hojeSP(), desde = addDias(hoje, -45);
-  const [divs, fats] = await Promise.all([
+  const [tipoAlvo, idAlvo] = (alvo ?? "").split(":");
+  const [divs, fats] = alvo ? await Promise.all([ // teste: só a conta escolhida, qualquer data
+    tipoAlvo === "divida" ? chk(db.from("dividas_compromissos").select("*").eq("id", +idAlvo)) : [],
+    tipoAlvo === "fatura" ? chk(db.from("faturas_cartao").select("*,contas_conectadas(nome,instituicao)").eq("id", +idAlvo)) : [],
+  ]) : await Promise.all([
     chk(db.from("dividas_compromissos").select("*")
       .in("status", ["pendente", "atrasado"]).gte("data_vencimento", desde).lte("data_vencimento", hoje)),
     chk(db.from("faturas_cartao").select("*,contas_conectadas(nome,instituicao)")
@@ -143,7 +147,7 @@ async function cobranca(db: SupabaseClient): Promise<(Msg & { comp: string; chav
       : "O botão abre o Mercado Pago (Contas e serviços › A pagar).";
     return {
       comp: i.v.slice(0, 7), chave: `${i.tipo}:${i.id}`, prioridade: 4, tags: ["bell"],
-      titulo: `🔔 ${d === 0 ? "Vence HOJE" : `Venceu há ${d === 1 ? "1 dia" : `${d} dias`}`}: ${i.nome} · ${brl(i.valor)}`,
+      titulo: `${alvo ? "🧪 TESTE · " : "🔔 "}${d <= 0 ? (d === 0 ? "Vence HOJE" : `Vence ${ddmm(i.v)}`) : `Venceu há ${d === 1 ? "1 dia" : `${d} dias`}`}: ${i.nome} · ${brl(i.valor)}`,
       msg: `${i.nome}\n${brl(i.valor)} · vencimento ${ddmm(i.v)}\n\n${como}\nDepois, marque como paga no app para parar os lembretes.`,
       url: `financas://pagar/${i.tipo}/${i.id}`, url_title: "💸 Pagar no Mercado Pago",
     };
@@ -237,7 +241,8 @@ Deno.serve(async (req: Request) => {
     }
 
     if (corpo.modo === "cobranca") {
-      const msgs = await cobranca(db);
+      const alvo = /^(divida|fatura):\d+$/.test(String(corpo.item ?? "")) ? String(corpo.item) : undefined;
+      const msgs = await cobranca(db, alvo);
       if (!msgs.length) return resp(200, { enviados: 0, motivo: "nada vencido em aberto" });
       if (corpo.simular) return resp(200, { simulacao: msgs.map((m) => ({ tipo: "COBRANCA", titulo: m.titulo, msg: m.msg, url: m.url })) });
       const enviados: string[] = [], falhas: string[] = [];
