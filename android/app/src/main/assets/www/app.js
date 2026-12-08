@@ -124,7 +124,7 @@ async function carregar() {
   const c = E.comp, hoje = hojeISO(), lim = iso(new Date(Date.now() + DIAS_VENC * 864e5));
   document.body.classList.add("carregando");
   try {
-    const [receb, dividas, faturas, contas, gastos, vencD, vencF, historico, logSync] = await Promise.all([
+    const [receb, dividas, faturas, contas, gastos, vencD, vencF, historico, logSync, cfgPush] = await Promise.all([
       sb.get("recebimentos", `competencia=eq.${c}&order=data_prevista.asc.nullslast`),
       sb.get("dividas_compromissos", `competencia=eq.${c}&order=data_vencimento.asc`),
       sb.get("faturas_cartao", `competencia=eq.${c}&select=*,contas_conectadas(nome,instituicao)&order=data_vencimento.asc`),
@@ -134,8 +134,10 @@ async function carregar() {
       sb.get("faturas_cartao", `status=in.(aberta,fechada)&data_vencimento=gte.${hoje}&data_vencimento=lte.${lim}&select=*,contas_conectadas(nome,instituicao)`),
       sb.get("historico_alertas", `order=enviado_em.desc&limit=30`),
       sb.get("sync_log", `modo=eq.sync&order=id.desc&limit=1`).catch(() => []),
+      sb.get("config_interna", "chave=in.(ntfy_topico,ntfy_servidor)&select=chave,valor").catch(() => []),
     ]);
-    E.d = { receb, dividas, faturas, contas, gastos, vencD, vencF, historico, sync: logSync[0] || null };
+    E.d = { receb, dividas, faturas, contas, gastos, vencD, vencF, historico, sync: logSync[0] || null,
+      push: Object.fromEntries(cfgPush.map((r) => [r.chave, r.valor])) };
     await carregarTodas();
     const syncs = contas.map((x) => x.ultima_sincronizacao).filter(Boolean).sort();
     $("#sync-info").textContent = syncs.length ? `sincronizado ${dataBR(syncs.at(-1))} ${syncs.at(-1).slice(11, 16)}` : "";
@@ -601,12 +603,28 @@ function rLancar(el) {
 function rAlertas(el) {
   const venc = vencimentos(), saldo = saldoConta(), total = venc.reduce((s, i) => s + i.valor, 0);
   const atras = E.d.dividas.filter((d) => statusEfetivo(d.status, d.data_vencimento) === "atrasado");
-  const nomes = { DEFICIT: "🚨 Déficit", LIMITE_85: "⚠️ Comprometimento alto", VENCIMENTO_PROXIMO: "📅 Vencimento" };
+
   const s = E.d.sync;
   const stTxt = !s ? "Nenhuma sincronização ainda." : s.status === "rodando" ? "Sincronizando agora…"
     : `${s.status === "ok" ? "✔ Concluída" : s.status === "parcial" ? "⚠ Concluída com avisos" : "✖ Falhou"} em ${dataBR(s.finalizado_em || s.iniciado_em)} ${new Date(s.finalizado_em || s.iniciado_em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
   const avisos = s?.resumo?.erro ? [s.resumo.erro] : (s?.resumo?.avisos || []);
+  const topico = E.d.push?.ntfy_topico || "";
+  const nomesAl = { DEFICIT: "🚨 Déficit", LIMITE_85: "⚠️ Comprometimento alto", VENCIMENTO_PROXIMO: "📅 Vencimento",
+    ATRASO: "❗ Atraso", LIMITE_CARTAO: "💳 Limite do cartão", SEM_ENTRADAS: "💰 Sem entradas", TESTE: "✅ Teste" };
   el.innerHTML = `
+    <div class="card"><h2>Notificações no celular</h2>
+      ${topico ? `<p class="mini" style="margin:0 0 8px">Os alertas chegam como notificação pelo app gratuito <strong>ntfy</strong>, mesmo com este app fechado. Todo dia às 08h12 e 18h07.</p>
+      <ol class="passos">
+        <li>Instale o ntfy: <a href="https://play.google.com/store/apps/details?id=io.heckel.ntfy">abrir na Play Store</a></li>
+        <li>No ntfy, toque em <b>+</b>, cole o canal abaixo e toque em <b>Inscrever-se</b> (servidor ntfy.sh)</li>
+        <li>Volte aqui e toque em <b>Enviar teste</b></li>
+      </ol>
+      <div class="topico"><code id="topico">${esc(topico)}</code><button class="acao" id="copiar-topico">Copiar</button></div>
+      <p class="mini">Esse nome funciona como senha do canal: não compartilhe.</p>
+      <div class="acoes"><button class="acao" id="push-teste">Enviar teste</button>
+        <button class="acao" id="push-agora">Verificar alertas agora</button></div>`
+      : `<div class="vazio">Canal de notificações ainda não configurado.</div>`}
+    </div>
     <div class="card"><h2>Bancos (Open Finance)</h2>
       <div class="det">${esc(stTxt)}${s?.resumo?.contas ? ` · ${s.resumo.contas} contas, ${s.resumo.transacoes_cartao} transações` : ""}</div>
       ${avisos.length ? `<div class="aviso ${s.status === "erro" ? "crit" : "alerta"}">${avisos.slice(0, 4).map(esc).join("<br>")}</div>` : ""}
@@ -621,7 +639,7 @@ function rAlertas(el) {
       <li class="item"><div class="meio"><div class="tit">${esc(d.descricao)}</div><div class="det">venceu ${dataBR(d.data_vencimento)}</div></div>
       <div class="dir"><div class="v num">${brl(d.valor)}</div><button class="acao" data-pagar="divida:${d.id}">Pagar</button></div></li>`).join("")}</ul></div>` : ""}
     <div class="card"><h2>Alertas enviados</h2>${E.d.historico.length ? `<ul class="lista">${E.d.historico.map((h) => `
-      <li class="item"><div class="meio"><div class="tit">${nomes[h.tipo_alerta] || h.tipo_alerta}</div>
+      <li class="item"><div class="meio"><div class="tit">${nomesAl[h.tipo_alerta] || h.tipo_alerta}</div>${h.mensagem ? `<div class="det">${esc(h.mensagem)}</div>` : ""}
       <div class="det">${dataBR(h.enviado_em)} ${String(h.enviado_em).slice(11, 16)} · ${esc(h.canais || "")}</div></div>
       <div class="dir det">${esc(h.competencia)}</div></li>`).join("")}</ul>` : `<div class="vazio">Nenhum alerta enviado ainda.</div>`}
     </div>
@@ -1079,6 +1097,35 @@ async function sincronizarAgora(btn) {
   await carregar();
 }
 document.addEventListener("click", (ev) => { const b = ev.target.closest("#sincronizar"); if (b) sincronizarAgora(b); });
+
+async function chamarAlertas(modo, btn) {
+  const txt = btn.textContent; btn.disabled = true; btn.textContent = "Enviando…";
+  try {
+    await sb.garantirToken();
+    const { url, key } = sb.cfg();
+    const r = await fetch(`${url}/functions/v1/enviar-alertas`, {
+      method: "POST", headers: { apikey: key, Authorization: `Bearer ${sb.sessao.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ modo }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.erro || (j.falhas || [])[0] || `Erro ${r.status}`);
+    toast(modo === "teste" ? "Teste enviado — confira as notificações" : j.enviados ? `${j.enviados} alerta(s) enviado(s)` : "Nenhum alerta novo agora");
+    await carregar();
+  } catch (e) { if (e.message !== "401") toast(e.message); }
+  finally { btn.disabled = false; btn.textContent = txt; }
+}
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("#push-teste,#push-agora,#copiar-topico");
+  if (!b) return;
+  if (b.id === "push-teste") return chamarAlertas("teste", b);
+  if (b.id === "push-agora") return chamarAlertas("rotina", b);
+  const topico = $("#topico").textContent;
+  try { await navigator.clipboard.writeText(topico); toast("Canal copiado"); }
+  catch {
+    const r = document.createRange(); r.selectNodeContents($("#topico"));
+    const s = getSelection(); s.removeAllRanges(); s.addRange(r); toast("Selecionado — toque em Copiar do Android");
+  }
+});
 
 document.addEventListener("input", (ev) => {
   if (ev.target.id !== "busca-lanc") return;

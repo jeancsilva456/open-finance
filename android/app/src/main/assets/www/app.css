@@ -191,3 +191,10 @@ input:disabled { opacity: .6; }
 .compra[data-editcompra]:active { background: var(--trilho); }
 .editar-ico { color: var(--sub); font-size: 12px; font-weight: 400; }
 li.item[data-editar] { cursor: pointer; }
+
+.passos { margin: 4px 0 10px; padding-left: 20px; font-size: 14px; }
+.passos li { margin: 4px 0; }
+.passos a { color: var(--pri); font-weight: 600; }
+.topico { display: flex; align-items: center; gap: 8px; background: var(--trilho); border-radius: 12px; padding: 8px 10px; }
+.topico code { flex: 1; font-size: 13px; word-break: break-all; user-select: all; }
+.topico .acao { margin: 0; }
