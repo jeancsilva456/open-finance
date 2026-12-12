@@ -51,8 +51,8 @@ async function resumoMes(db: SupabaseClient, comp: string) {
   ]);
   const entradas = receb.reduce((s: number, r: Json) => s + (N(r.valor_recebido) || N(r.valor_previsto)), 0);
   const divPend = divs.filter((d: Json) => d.status !== "pago");
-  const saidas = fats.filter((f: Json) => f.status !== "paga").reduce((s: number, f: Json) => s + N(f.valor_total), 0) +
-    divPend.reduce((s: number, d: Json) => s + N(d.valor), 0);
+  // saídas do mês inteiro (pagas e pendentes), como no app: o comprometimento é sobre o mês todo
+  const saidas = fats.reduce((s: number, f: Json) => s + N(f.valor_total), 0) + divs.reduce((s: number, d: Json) => s + N(d.valor), 0);
   return { entradas, saidas, divPend };
 }
 
@@ -65,19 +65,19 @@ async function avaliar(db: SupabaseClient): Promise<Alerta[]> {
   if (entradas <= 0 && saidas > 0) {
     alertas.push({ tipo: "SEM_ENTRADAS", chaves: [`SEM_ENTRADAS:${comp}`], comp, prioridade: 3, tags: ["moneybag"],
       titulo: `Lance suas entradas de ${mes}`,
-      msg: `Há ${brl(saidas)} em contas e faturas pendentes neste mês, mas nenhuma entrada lançada.\n` +
+      msg: `Há ${brl(saidas)} em contas e faturas neste mês, mas nenhuma entrada lançada.\n` +
         `Cadastre salário e receitas no app para eu calcular saldo e déficit.` });
   } else if (saidas > entradas) {
     const caras = [...divPend].sort((a, b) => N(b.taxa_juros_mensal) - N(a.taxa_juros_mensal) || N(b.valor) - N(a.valor))
       .slice(0, 3).map((d) => `• ${d.descricao}: ${brl(d.valor)}${N(d.taxa_juros_mensal) ? ` (${N(d.taxa_juros_mensal).toFixed(2).replace(".", ",")}% a.m.)` : ""}`);
     alertas.push({ tipo: "DEFICIT", chaves: [`DEFICIT:${comp}`], comp, prioridade: 4, tags: ["rotating_light"],
       titulo: `Déficit de ${brl(saidas - entradas)} em ${mes}`,
-      msg: `Entradas: ${brl(entradas)}\nSaídas pendentes: ${brl(saidas)}` +
+      msg: `Entradas: ${brl(entradas)}\nSaídas do mês: ${brl(saidas)}` +
         (caras.length ? `\n\nPriorize (juros mais altos):\n${caras.join("\n")}` : "") });
   } else if (entradas > 0 && saidas >= LIMIAR * entradas) {
     alertas.push({ tipo: "LIMITE_85", chaves: [`LIMITE_85:${comp}`], comp, prioridade: 3, tags: ["warning"],
       titulo: `${pct(saidas / entradas)} da renda comprometida`,
-      msg: `Entradas: ${brl(entradas)}\nSaídas pendentes: ${brl(saidas)}\nSobram ${brl(entradas - saidas)} em ${mes}. Evite novas compras parceladas.` });
+      msg: `Entradas: ${brl(entradas)}\nSaídas do mês: ${brl(saidas)}\nSobram ${brl(entradas - saidas)} em ${mes}. Evite novas compras parceladas.` });
   }
 
   // 2) vencimentos próximos (amanhã até hoje+DIAS); o dia do vencimento e os atrasos ficam com a cobrança a cada 2h
@@ -234,7 +234,7 @@ Deno.serve(async (req: Request) => {
       const { entradas, saidas } = await resumoMes(db, comp);
       const t = { titulo: temPushover() ? "✅ Pushover conectado" : "✅ Notificações funcionando", prioridade: 3, tags: ["white_check_mark"],
         msg: `Você vai receber aqui os alertas de vencimento, atraso, déficit e limite.\n` +
-          `${mesNome(comp)}: entradas ${brl(entradas)} · saídas pendentes ${brl(saidas)}` };
+          `${mesNome(comp)}: entradas ${brl(entradas)} · saídas ${brl(saidas)}` };
       const canal = await enviarPush(db, t);
       return resp(200, { enviados: 1, canal, alertas: [t.titulo] });
     }
@@ -265,7 +265,7 @@ Deno.serve(async (req: Request) => {
       const { entradas, saidas } = await resumoMes(db, comp);
       titulo = "✅ Tudo em dia";
       msg = `Nada vence nos próximos ${DIAS} dias.\n` +
-        `${mesNome(comp)}: entradas ${brl(entradas)} · saídas pendentes ${brl(saidas)}`;
+        `${mesNome(comp)}: entradas ${brl(entradas)} · saídas ${brl(saidas)}`;
     }
     if (msg.length > 1024) msg = msg.slice(0, 1000).replace(/\n[^\n]*$/, "") + "\n… (veja no app)";
     const prioridade = Math.max(3, ...alertas.map((a) => a.prioridade));

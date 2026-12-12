@@ -32,10 +32,11 @@
   <!-- App -->
   <div id="app" hidden>
     <header class="topo">
-      <button class="icone" id="mes-ant" aria-label="Mês anterior">‹</button>
+      <button class="icone" id="mes-ant" aria-label="Mês anterior"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
       <div class="mes"><span id="mes-titulo">—</span><small id="sync-info"></small></div>
-      <button class="icone" id="mes-prox" aria-label="Próximo mês">›</button>
-      <button class="icone" id="recarregar" aria-label="Atualizar">⟳</button>
+      <button class="icone" id="mes-prox" aria-label="Próximo mês"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
+      <button class="icone" id="recarregar" aria-label="Atualizar"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.6-4.5L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.6 4.5L20 16"/><path d="M20 20v-4h-4"/></svg></button>
+      <button class="icone" id="ajustes" aria-label="Ajustes"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg></button>
     </header>
 
     <main id="conteudo">
@@ -43,15 +44,15 @@
       <section data-aba="cartoes" class="tela" hidden></section>
       <section data-aba="contas" class="tela" hidden></section>
       <section data-aba="lancar" class="tela" hidden></section>
-      <section data-aba="alertas" class="tela" hidden></section>
+      <section data-aba="plano" class="tela" hidden></section>
     </main>
 
     <nav class="abas">
-      <a href="#painel"  data-aba="painel"><svg viewBox="0 0 24 24"><path d="M4 13h6V4H4zm0 7h6v-5H4zm10 0h6v-9h-6zm0-16v5h6V4z"/></svg>Mês</a>
-      <a href="#cartoes" data-aba="cartoes"><svg viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zm2 3h14V6H5zm0 3v6h14v-6zm2 3h4v1.5H7z"/></svg>Cartões</a>
-      <a href="#lancar"  data-aba="lancar" class="mais"><svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg></a>
-      <a href="#contas"  data-aba="contas"><svg viewBox="0 0 24 24"><path d="M5 4h14v2H5zm0 5h14v2H5zm0 5h9v2H5zm0 5h9v2H5zm12-4 2 2 3-4 1.5 1-4.5 5.5-3.5-3z"/></svg>Dívidas</a>
-      <a href="#alertas" data-aba="alertas"><svg viewBox="0 0 24 24"><path d="M12 22a2.5 2.5 0 0 0 2.5-2.5h-5A2.5 2.5 0 0 0 12 22m7-6V11a7 7 0 0 0-5.5-6.8V3a1.5 1.5 0 0 0-3 0v1.2A7 7 0 0 0 5 11v5l-2 2v1h18v-1z"/></svg>Alertas<i id="badge" hidden></i></a>
+      <a href="#painel"  data-aba="painel"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/></svg>Início</a>
+      <a href="#cartoes" data-aba="cartoes"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19M6 15h4"/></svg>Cartões</a>
+      <a href="#lancar"  data-aba="lancar" class="mais" aria-label="Lançar"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></a>
+      <a href="#contas"  data-aba="contas"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1 1 2-2M3.5 12l1 1 2-2M3.5 18l1 1 2-2"/></svg>Dívidas<i id="badge" hidden></i></a>
+      <a href="#plano"   data-aba="plano"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/></svg>Plano</a>
     </nav>
   </div>
 
