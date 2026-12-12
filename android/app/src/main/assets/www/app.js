@@ -516,6 +516,17 @@ function sugestoes() {
     if (r1.valor > 0 && m1.saidas / r1.valor >= 0.6) add(m1.saidas > r1.valor ? "alerta" : "info", "calendario",
       `${mesNome(proxC)[0].toUpperCase() + mesNome(proxC).slice(1)}: ${pct(m1.saidas / r1.valor)} da renda já comprometida`,
       `${brl(m1.saidas)} em contas, faturas e parcelas já conhecidas, sem contar novos gastos no cartão.`);
+    const pt = planejarPonte();
+    if (pt.ops.length || pt.faltas.length) {
+      const pior = pt.meses.reduce((m, x) => (!m || x.sem.saldo < m.sem.saldo ? x : m), null);
+      add("alerta", "cartao", `Saldo abaixo de ${brl(pt.meta)} em ${dataBR(pior.sem.data).slice(0, 5)}`,
+        pt.ops.length ? `Pagando ${pt.ops.length} ${pt.ops.length === 1 ? "conta" : "contas"} no cartão (${brl(pt.totalCartao)}, taxa de ${brl(pt.custo)}) o saldo não fica abaixo do mínimo.`
+          : "Nem com o cartão dá para cobrir: veja as outras formas de ganhar prazo.", `<button class="acao" data-segplano="ponte">Ver plano</button>`);
+    }
+    const cd = cenarioDatas();
+    if (cd && cd.sem.saldo < pt.meta && cd.com.saldo > cd.sem.saldo + 500)
+      add("info", "calendario", `Mude vencimentos para depois do dia ${cd.dia}`,
+        `As contas que vencem antes do seu salário apertam o caixa. Trocando ${cd.contas.slice(0, 3).map((c) => c.desc).join(", ")} para o dia ${cd.alvo}, o menor saldo iria de ${brl(cd.sem.saldo)} para ${brl(cd.com.saldo)}, sem taxa.`);
     if (!r.informada) add("info", "escudo", "Informe quanto você já tem guardado",
       "Com o valor da reserva o app calcula quantos meses ela cobre e quanto falta para a meta.", `<button class="acao" data-reserva>Informar reserva</button>`);
     if (!out.length) add("ok", "ok", "Tudo em ordem", "Contas em dia, renda folgada e cartões sob controle. Siga o aporte sugerido.");
@@ -771,6 +782,10 @@ function graficoProjecao(pj) {
 }
 
 function rPlano(el) {
+  const seg = E.segPlano || "resumo";
+  const segHtml = `<div class="seg"><button data-segplano="resumo" class="${seg === "resumo" ? "ativo" : ""}">Resumo</button>
+    <button data-segplano="ponte" class="${seg === "ponte" ? "ativo" : ""}">Pagar com cartão</button></div>`;
+  if (seg === "ponte") { el.innerHTML = segHtml + rPonte(); return; }
   const s = saude(), a = aporte(), r = reserva(), dv = divisaoRenda(), rr = rendaRef(), nm = mesNome(E.comp);
   const pj = projecao6(), fg = folgas(), sug = sugestoes();
 
@@ -801,7 +816,7 @@ function rPlano(el) {
   };
   const pior = pj.filter((p) => p.renda > 0).sort((x, y) => y.saidas / y.renda - x.saidas / x.renda)[0];
 
-  el.innerHTML = `
+  el.innerHTML = segHtml + `
     <div class="card saude">
       ${anel(s.nota, s.cls)}
       <div class="meio"><div class="rotulo">Saúde financeira</div><div class="tit ${s.cls}">${s.rotulo}</div>
@@ -844,6 +859,297 @@ function rPlano(el) {
         <div class="meio"><b>${esc(x.titulo)}</b><p>${esc(x.texto)}</p>${x.acao}</div></li>`).join("")}</ul>
     </div>
     <p class="rodape">Sugestões automáticas e educativas, calculadas com os seus dados. Não são recomendação de investimento.</p>`;
+}
+
+
+/* ------------------------------------------------------------------ Ponte no cartão
+ * Quando o caixa fica abaixo do mínimo desejado, sugere quais contas pagar com cartão de crédito
+ * (pagamento de boleto/Pix no crédito com taxa), escolhendo o cartão e o dia que dão mais prazo. */
+const PONTE_PADRAO = { taxa: 4.99, parcelas: 1, meta: null, cartoes: null, excluir: [] };
+const ponteCfg = () => ({ ...PONTE_PADRAO, ...(E.plan?.ponte || {}) });
+const metaPadrao = () => Math.max(500, Math.round((rendaRef(hojeComp()).valor * 0.1) / 100) * 100);
+const comDia = (ano, mes0, dia) => iso(new Date(ano, mes0, Math.min(dia, new Date(ano, mes0 + 1, 0).getDate())));
+const difD = (a, b) => Math.round((new Date(b + "T12:00:00") - new Date(a + "T12:00:00")) / 864e5);
+
+/** Dia de vencimento e de fechamento do cartão (fechamento estimado 7 dias antes, se o banco não informa). */
+function ciclosCartao(c) {
+  const fats = (E.todas?.faturas || []).filter((f) => f.conta_id === c.id && f.data_vencimento).sort((a, b) => b.data_vencimento.localeCompare(a.data_vencimento));
+  const V = num(c.dia_vencimento) || (fats[0] ? +fats[0].data_vencimento.slice(8, 10) : 0);
+  if (!V) return null;
+  const comFech = fats.find((f) => f.data_fechamento);
+  const F = num(c.dia_fechamento) || (comFech ? +comFech.data_fechamento.slice(8, 10) : ((V - 7 + 30) % 30) || 30);
+  return { V, F, estimado: !c.dia_fechamento && !comFech };
+}
+/** Vencimento da fatura em que cai uma compra feita na data (no dia do fechamento já vai para a fatura seguinte). */
+function vencDaCompra(c, data) {
+  const d = ciclosCartao(c);
+  if (!d) return null;
+  const [a, m] = data.split("-").map(Number);
+  let fech = comDia(a, m - 1, d.F);
+  if (data >= fech) { const [fa, fm] = fech.split("-").map(Number); fech = comDia(fa, fm, d.F); }
+  const [fa, fm] = fech.split("-").map(Number);
+  let venc = comDia(fa, fm - 1, d.V);
+  if (venc <= fech) venc = comDia(fa, fm, d.V);
+  return venc;
+}
+/** Melhor dia para pagar a conta no cartão, entre hoje e o vencimento da conta: o que joga mais longe. */
+function melhorOpcao(c, venc) {
+  return memo(`opc:${c.id}:${venc}`, () => {
+    const hoje = hojeISO(), ate = venc < hoje ? hoje : venc, d = ciclosCartao(c);
+    if (!d) return null;
+    const datas = [ate];   // o próprio vencimento e cada dia de fechamento até lá
+    for (let k = 0; k < 8; k++) {
+      // com fechamento estimado, 2 dias de folga para garantir que caia na fatura seguinte
+      const x = comDia(+hoje.slice(0, 4), +hoje.slice(5, 7) - 1 + k, d.F + (d.estimado ? 2 : 0));
+      if (x > ate) break;
+      if (x >= hoje) datas.push(x);
+    }
+    let best = null;
+    for (const p of datas) { const v = vencDaCompra(c, p); if (v && (!best || v > best.fatura || (v === best.fatura && p > best.pagarEm))) best = { pagarEm: p, fatura: v }; }
+    return best;
+  });
+}
+/** Parcelas no cartão (tabela Price; em 1x o custo é a taxa uma vez). */
+function parcelasCartao(valor, taxa, n, primeira) {
+  const i = taxa / 100, pmt = n === 1 || !i ? valor * (1 + i) : (valor * i) / (1 - Math.pow(1 + i, -n));
+  return Array.from({ length: n }, (_, k) => { const [a, m] = primeira.split("-").map(Number); return { data: comDia(a, m - 1 + k, +primeira.slice(8, 10)), valor: cent(pmt) }; });
+}
+
+/** Fatura de um cartão num mês: a real ou, nos meses seguintes, a média dos últimos 3 meses (se for maior). */
+function faturaPrevista(c, comp) {
+  const hc = hojeComp(), fats = (E.todas?.faturas || []).filter((f) => f.conta_id === c.id && num(f.valor_total) > 0);
+  const reais = fats.filter((f) => f.competencia === comp), abertas = reais.filter((f) => f.status !== "paga");
+  const d = ciclosCartao(c), vencPadrao = d ? comDia(+comp.slice(0, 4), +comp.slice(5, 7) - 1, d.V) : null;
+  const venc = (abertas[0] || reais[0])?.data_vencimento || vencPadrao;
+  if (comp <= hc) return { valor: cent(soma(abertas, (f) => f.valor_total)), venc, estimada: false };
+  if (reais.some((f) => f.status === "paga")) return { valor: 0, venc, estimada: false };
+  const proj = soma(projecoes().filter((p) => p.conta_id === c.id && p.comp === comp), (p) => p.valor);
+  const ant = fats.filter((f) => f.competencia < hc).sort((a, b) => b.competencia.localeCompare(a.competencia)).slice(0, 3);
+  const media = ant.length ? soma(ant, (f) => f.valor_total) / ant.length : 0;
+  const conhecido = soma(abertas, (f) => f.valor_total) + proj;
+  return { valor: cent(Math.max(conhecido, media)), venc, estimada: media > conhecido };
+}
+
+/** Entradas e saídas previstas, dia a dia, de hoje até o fim do 6º mês. */
+function eventosCaixa() {
+  return memo("eventos", () => {
+    const hoje = hojeISO(), hc = hojeComp(), comps = Array.from({ length: 6 }, (_, k) => addMeses(hc + "-01", k).slice(0, 7));
+    const fim = fimDoMes(comps.at(-1) + "-01"), desde = addDias(hoje, -45), ev = [];
+    const dataEv = (d) => (d < hoje ? hoje : d);
+    const T = E.todas || { receb: [], dividas: [], faturas: [] };
+    // entradas
+    for (const r of T.receb) if (r.status !== "recebido" && r.data_prevista && r.data_prevista >= addDias(hoje, -15) && r.data_prevista <= fim)
+      ev.push({ data: dataEv(r.data_prevista), valor: num(r.valor_previsto), tipo: "entrada", desc: r.descricao });
+    for (const c of comps.slice(1)) {
+      if (T.receb.some((r) => r.competencia === c)) continue;
+      const rr = rendaRef(c);
+      for (const r of T.receb.filter((x) => x.competencia === rr.base))
+        ev.push({ data: diaNoMes(c, (r.data_prevista || "").slice(8, 10) || "05"), valor: num(r.valor_previsto), tipo: "entrada", desc: `${r.descricao} (estimado)`, est: true });
+    }
+    // dívidas reais pendentes e contas fixas estimadas
+    for (const d of T.dividas) if (d.status !== "pago" && d.data_vencimento >= desde && d.data_vencimento <= fim)
+      ev.push({ data: dataEv(d.data_vencimento), valor: -num(d.valor), tipo: "divida", ref: `d${d.id}`, id: d.id, venc: d.data_vencimento,
+        desc: d.descricao, cat: d.categoria, chave: chaveTxt(d.descricao) });
+    for (const c of comps.slice(1)) for (const e of recorrentesEstimadas(c))
+      ev.push({ data: e.venc, valor: -e.valor, tipo: "divida", ref: `e${e.id}`, venc: e.venc, desc: e.nome, cat: e.categoria, est: true, chave: chaveTxt(e.nome) });
+    // faturas dos cartões
+    for (const c of E.d.contas.filter((x) => x.tipo === "CREDIT_CARD")) for (const comp of comps) {
+      const f = faturaPrevista(c, comp);
+      if (f.valor > 0 && f.venc && f.venc >= desde && f.venc <= fim)
+        ev.push({ data: dataEv(f.venc), valor: -f.valor, tipo: "fatura", desc: `Fatura ${nomeCartao(c)}${f.estimada ? " (estimada)" : ""}`, conta: c, est: f.estimada });
+    }
+    return ev;
+  });
+}
+
+/** Saldo dia a dia a partir do saldo de hoje (no mesmo dia, entradas primeiro). */
+function saldosDe(ev) {
+  let s = saldoConta() ?? 0;
+  return [...ev].sort((a, b) => a.data.localeCompare(b.data) || b.valor - a.valor).map((e) => ({ ...e, saldo: (s = cent(s + e.valor)) }));
+}
+/** Saldo dia a dia com um conjunto de operações (contas movidas para o cartão). */
+function saldosCom(ops) {
+  const movidas = new Set(ops.map((o) => o.ref)), ev = eventosCaixa().filter((e) => !movidas.has(e.ref));
+  for (const o of ops) for (const p of o.parcelas) ev.push({ data: p.data, valor: -p.valor, tipo: "cartao", desc: `${nomeCartao(o.cartao)}: ${o.desc}` });
+  return saldosDe(ev);
+}
+/** E se as contas que vencem antes do dia da entrada principal (salário) vencessem logo depois dela? */
+function cenarioDatas() {
+  return memo("cenarioDatas", () => {
+    const ev = eventosCaixa(), ent = ev.filter((e) => e.tipo === "entrada");
+    if (!ent.length) return null;
+    const dia = +[...ent].sort((a, b) => b.valor - a.valor)[0].data.slice(8, 10), alvo = Math.min(28, dia + 2), hoje = hojeISO();
+    const antes = (e) => e.tipo === "divida" && e.data > hoje && +e.data.slice(8, 10) < dia;
+    const movido = ev.map((e) => (antes(e) ? { ...e, data: diaNoMes(e.data.slice(0, 7), String(alvo).padStart(2, "0")) } : e));
+    const piso = (pts) => pts.reduce((m, p) => (p.saldo < m.saldo ? p : m), pts[0] || { saldo: saldoConta() ?? 0 });
+    const contas = new Map();
+    for (const e of ev.filter(antes)) if (!contas.has(e.chave)) contas.set(e.chave, { desc: e.desc, valor: -e.valor, dia: +e.data.slice(8, 10) });
+    return { dia, alvo, sem: piso(saldosDe(ev)), com: piso(saldosDe(movido)), contas: [...contas.values()].sort((a, b) => b.valor - a.valor) };
+  });
+}
+/** Menor saldo de cada mês. */
+function minimosPorMes(pts) {
+  const out = {};
+  for (const p of pts) { const c = p.data.slice(0, 7); if (!out[c] || p.saldo < out[c].saldo) out[c] = p; }
+  return out;
+}
+
+/** Monta o plano: enquanto o saldo ficar abaixo do mínimo, escolhe a combinação de contas que cobre a falta
+ *  com o menor valor no cartão (menor custo), usando o cartão/dia que dá mais prazo e respeitando os limites. */
+function planejarPonte() {
+  return memo("ponte", () => {
+    const cfg = ponteCfg(), taxa = num(cfg.taxa), n = Math.max(1, Math.min(12, num(cfg.parcelas) || 1));
+    const meta = cfg.meta != null ? num(cfg.meta) : metaPadrao(), hoje = hojeISO();
+    const cards = cartoes().filter((c) => c.disp != null && c.disp > 0 && ciclosCartao(c) && (!cfg.cartoes || cfg.cartoes.includes(c.id)));
+    const excl = new Set(cfg.excluir || []);
+    const ops = [], faltas = [];
+    const usoLimite = (c, data, extra = []) => soma([...ops, ...extra].filter((o) => o.cartao.id === c.id && o.pagarEm <= data && o.quitaEm > data), (o) => o.totalCartao);
+    // entradas previstas: a fatura do cartão deve cair logo depois de uma entrada (salário), para não criar novo aperto
+    const entradas = eventosCaixa().filter((e) => e.tipo === "entrada").map((e) => e.data).sort();
+    const folgaAntes = (data) => { const ant = entradas.filter((d) => d <= data).at(-1); return ant ? difD(ant, data) : 99; };
+    const opcoes = (e, extra) => cards.map((c) => {
+      const b = melhorOpcao(c, e.venc);
+      if (!b) return null;
+      const parcelas = parcelasCartao(-e.valor, taxa, n, b.fatura), total = cent(soma(parcelas, (p) => p.valor));
+      if (c.disp - usoLimite(c, b.pagarEm, extra) < total) return null;
+      return { cartao: c, ...b, parcelas, totalCartao: total, quitaEm: parcelas.at(-1).data, folga: folgaAntes(b.fatura) };
+    }).filter(Boolean).sort((a, b) => a.folga - b.folga || b.fatura.localeCompare(a.fatura));
+    let ignorarAte = "";
+    for (let volta = 0; volta < 30; volta++) {
+      const pts = saldosCom(ops), i0 = pts.findIndex((p) => p.data > ignorarAte && p.saldo < meta - 0.5);
+      if (i0 < 0) break;
+      // trecho apertado: do primeiro ponto abaixo do mínimo até a próxima entrada que recompõe o saldo
+      let j = i0; while (j + 1 < pts.length && !(pts[j + 1].tipo === "entrada" && pts[j + 1].saldo >= meta)) j++;
+      const trecho = pts.slice(i0, j + 1), piso = trecho.reduce((m, p) => (p.saldo < m.saldo ? p : m), trecho[0]);
+      const falta = cent(meta - piso.saldo);
+      const usadas = new Set(ops.map((o) => o.ref));
+      const cands = eventosCaixa().filter((e) => e.tipo === "divida" && !usadas.has(e.ref) && !excl.has(e.chave) && e.data <= piso.data && e.data >= hoje)
+        .map((e) => ({ e, op: opcoes(e, [])[0] })).filter((x) => x.op && x.op.fatura > piso.data)
+        .sort((a, b) => a.e.valor - b.e.valor).slice(0, 12); // as 12 maiores
+      let melhor = null;
+      for (let mask = 1; mask < 1 << cands.length; mask++) {
+        let tot = 0; const sel = [];
+        for (let k = 0; k < cands.length; k++) if (mask & (1 << k)) { tot -= cands[k].e.valor; sel.push(cands[k]); }
+        const cobre = tot >= falta - 0.5;
+        if (melhor && ((melhor.cobre && (!cobre || tot >= melhor.tot)) || (!melhor.cobre && !cobre && tot <= melhor.tot))) continue;
+        const extra = [], atrib = [];   // atribui cartões respeitando os limites (maiores primeiro)
+        let ok = true;
+        for (const x of [...sel].sort((a, b) => a.e.valor - b.e.valor)) {
+          const o = opcoes(x.e, extra)[0];
+          if (!o || o.fatura <= piso.data) { ok = false; break; }
+          const op = { ref: x.e.ref, id: x.e.id, desc: x.e.desc, cat: x.e.cat, venc: x.e.venc, valor: -x.e.valor, est: x.e.est, chave: x.e.chave, ...o };
+          extra.push(op); atrib.push(op);
+        }
+        if (ok) melhor = { tot, cobre, atrib };
+      }
+      if (!melhor) { faltas.push({ data: piso.data, falta }); ignorarAte = trecho.at(-1).data; continue; }
+      ops.push(...melhor.atrib);
+      if (!melhor.cobre) { const r = minimosPorMes(saldosCom(ops)); faltas.push({ data: piso.data, falta: cent(meta - (r[piso.data.slice(0, 7)]?.saldo ?? piso.saldo)) }); ignorarAte = trecho.at(-1).data; }
+    }
+    for (const o of ops) { o.custo = cent(o.totalCartao - o.valor); o.dias = difD(o.pagarEm, o.fatura); }
+    const sem = minimosPorMes(saldosCom([])), com = minimosPorMes(saldosCom(ops));
+    const meses = Object.keys(sem).sort().map((c) => ({ comp: c, sem: sem[c], com: com[c], ops: ops.filter((o) => o.pagarEm.slice(0, 7) === c) }));
+    const totalCartao = cent(soma(ops, (o) => o.valor)), custo = cent(soma(ops, (o) => o.custo));
+    const diasMedio = totalCartao ? soma(ops, (o) => o.dias * o.valor) / totalCartao : 0;
+    return { cfg, meta, taxa, n, cards, ops: ops.sort((a, b) => a.pagarEm.localeCompare(b.pagarEm)), faltas, meses, totalCartao, custo,
+      diasMedio, efetivo: totalCartao && diasMedio ? (custo / totalCartao) / (diasMedio / 30) : null, semSaldo: saldoConta() == null };
+  });
+}
+
+function rPonte() {
+  const p = planejarPonte(), cfg = p.cfg, hc = hojeComp();
+  const piorSem = p.meses.reduce((m, x) => (!m || x.sem.saldo < m.sem.saldo ? x : m), null);
+  const piorCom = p.meses.reduce((m, x) => (!m || x.com.saldo < m.com.saldo ? x : m), null);
+  const todos = cartoes().filter((c) => c.disp != null && ciclosCartao(c));
+  const nomeMes = (c) => maiusc(mesNome(c));
+  const valorIn = (v) => (v == null ? "" : String(num(v).toFixed(2)).replace(".", ","));
+  const precisa = p.ops.length || p.faltas.length;
+  const cen = cenarioDatas();
+  let rolagem = 0, seq = 0;   // meses seguidos com contas indo para o cartão
+  for (const m of p.meses) { seq = m.ops.length ? seq + 1 : 0; rolagem = Math.max(rolagem, seq); }
+
+  const cfgHtml = `<div class="card">${cab("ajustes", "Regras do plano")}
+      <div class="linha2"><label>Manter na conta no mínimo (R$)<input id="pt-meta" inputmode="decimal" value="${valorIn(cfg.meta ?? p.meta)}"></label>
+        <label>Taxa no cartão (% ao mês)<input id="pt-taxa" inputmode="decimal" value="${valorIn(cfg.taxa)}"></label></div>
+      <div class="rotulo-mini">Pagar no cartão em</div>
+      <div class="chips-meta">${[1, 2, 3, 6].map((k) => `<button data-ptparc="${k}" class="${p.n === k ? "ativo" : ""}">${k}x</button>`).join("")}</div>
+      <div class="rotulo-mini">Cartões que podem ser usados</div>
+      <div class="chips-cartoes">${todos.map((c) => { const on = !cfg.cartoes || cfg.cartoes.includes(c.id);
+        return `<button data-ptcartao="${c.id}" class="${on ? "ativo" : ""}">${avatar(c, true)}<span>${esc(c.nomeExib)}<small>${brl(c.disp)} livre</small></span></button>`; }).join("")}</div>
+      <button class="btn primario" id="pt-salvar">Recalcular</button>
+      ${(cfg.excluir || []).length ? `<p class="mini">Fora do cartão: ${cfg.excluir.map((x) => `<button class="link-mini" data-ptincluir="${esc(x)}">${esc(x)} ✕</button>`).join(" ")}</p>` : ""}
+    </div>`;
+
+  const resumo = `<div class="card">${cab("carteira", "Caixa nos próximos 6 meses")}
+      ${p.semSaldo ? `<div class="aviso alerta">${ic("alerta")}<span>Sem saldo das contas correntes: o cálculo parte de R$ 0.</span></div>`
+        : saldoConta() < p.meta ? `<div class="aviso alerta">${ic("carteira")}<span>Hoje o saldo já está em ${brl(saldoConta())}, abaixo do mínimo de ${brl(p.meta)}. O plano cuida das contas que ainda vão vencer.</span></div>` : ""}
+      <div class="grade2"><div class="mini">Menor saldo sem o plano<b class="num ${piorSem?.sem.saldo < p.meta ? "crit" : ""}">${piorSem ? brl(piorSem.sem.saldo) : "—"}</b>
+          <small>${piorSem ? `em ${dataBR(piorSem.sem.data).slice(0, 5)}` : ""}</small></div>
+        <div class="mini">Com o plano<b class="num ${piorCom?.com.saldo < p.meta - 0.5 ? "alerta" : "pos"}">${piorCom ? brl(piorCom.com.saldo) : "—"}</b>
+          <small>${piorCom ? `em ${dataBR(piorCom.com.data).slice(0, 5)}` : ""}</small></div></div>
+      ${!precisa ? `<div class="aviso ok">${ic("ok")}<span>O saldo não fica abaixo de ${brl(p.meta)} em nenhum momento. Não precisa pagar contas no cartão.</span></div>`
+        : `<div class="kv"><span>Pagar no cartão</span><b class="num">${brl(p.totalCartao)} <small>${p.ops.length} ${p.ops.length === 1 ? "conta" : "contas"}</small></b></div>
+           <div class="kv"><span>Custo das taxas</span><b class="num crit">${brl(p.custo)} <small>${p.efetivo != null ? `≈ ${pct(p.efetivo)} ao mês pelo prazo de ${Math.round(p.diasMedio)} dias` : ""}</small></b></div>`}
+      ${cen && precisa && cen.com.saldo > cen.sem.saldo + 100 ? `<div class="aviso ok">${ic("dica")}<span><b>Sem pagar taxa:</b> se as contas que vencem antes do dia ${cen.dia}
+        (dia da sua maior entrada) passassem a vencer dia ${cen.alvo}, o menor saldo iria de ${brl(cen.sem.saldo)} para <b>${brl(cen.com.saldo)}</b>.
+        Peça a troca de vencimento: ${cen.contas.slice(0, 4).map((c) => `${esc(c.desc)} (dia ${c.dia}, ${brl(c.valor)})`).join(", ")}${cen.contas.length > 4 ? ` e mais ${cen.contas.length - 4}` : ""}.</span></div>` : ""}
+      ${rolagem >= 3 ? `<div class="aviso crit">${ic("alerta")}<span><b>O plano rola contas no cartão por ${rolagem} meses seguidos</b> (taxas de ${brl(p.custo)} no total).
+        ${cen && cen.com.saldo >= 0 ? "O aperto é de datas, não de renda: as contas vencem antes do salário. Trocar os vencimentos resolve sem custo; use o cartão só até lá."
+          : "Isso mostra que a renda não cobre as despesas: a ponte só adia o problema. Priorize cortar gastos ou renegociar."}</span></div>` : ""}
+      ${p.faltas.length ? `<div class="aviso crit">${ic("alerta")}<span>Mesmo com o cartão, faltam ${brl(Math.max(...p.faltas.map((f) => f.falta)))} em ${dataBR(p.faltas[0].data).slice(0, 5)}
+        (limites ou contas insuficientes). Veja as outras formas de ganhar prazo abaixo.</span></div>` : ""}
+    </div>`;
+
+  const itemOp = (o) => `<li class="item">${avatar(o.cartao, true)}
+        <div class="meio"><div class="tit">${emoji(o.cat)} ${esc(o.desc)} · ${brl(o.valor)}</div>
+          <div class="det">vence ${dataBR(o.venc).slice(0, 5)} → pagar em <b>${dataBR(o.pagarEm).slice(0, 5)}</b> no ${esc(nomeCartao(o.cartao))}</div>
+          <div class="det">cai na fatura de ${dataBR(o.fatura).slice(0, 5)} (+${o.dias} dias)${p.n > 1 ? ` · ${p.n}x de ${brl(o.parcelas[0].valor)}` : ""} · taxa ${brl(o.custo)}</div>
+          <div class="acoes-mini">${o.id && !o.est ? `<button class="acao" data-ptfeito="${o.id}" data-ptcard="${o.cartao.id}">Paguei no cartão</button>` : `<span class="pill">estimada</span>`}
+            <button class="acao" data-ptexcluir="${esc(o.chave)}">Não pagar no cartão</button></div></div></li>`;
+  const grupos = [...new Set(p.ops.map((o) => o.pagarEm.slice(0, 7)))];
+  const opsHtml = p.ops.length ? `<div class="card">${cab("cartao", "Contas para pagar no cartão")}
+      ${grupos.map((g, k) => { const os = p.ops.filter((o) => o.pagarEm.slice(0, 7) === g);
+        return `<details class="grupo-ops" ${k < 2 ? "open" : ""}><summary><b>${nomeMes(g)}</b><span>${os.length} ${os.length === 1 ? "conta" : "contas"} · ${brl(soma(os, (o) => o.valor))}
+          <small>taxa ${brl(soma(os, (o) => o.custo))}</small></span></summary><ul class="lista ops-ponte">${os.map(itemOp).join("")}</ul></details>`; }).join("")}
+      <p class="mini">O cartão escolhido é o que tem a fatura vencendo logo depois de uma entrada (salário), para não criar outro aperto. O dia sugerido é o melhor dia de compra até o vencimento da conta: cai na fatura seguinte e ganha mais prazo pela mesma taxa.</p>
+    </div>` : "";
+
+  const mesesHtml = `<div class="card">${cab("calendario", "Mês a mês")}
+      <div class="tab-mes"><div class="th"><span>Mês</span><span>Menor saldo</span><span>Com plano</span><span>No cartão</span></div>
+      ${p.meses.map((m) => `<div class="tr"><span>${compCurta(m.comp)}</span><span class="num ${m.sem.saldo < p.meta ? "crit" : ""}">${kBRL(m.sem.saldo)}</span>
+        <span class="num ${m.com.saldo < p.meta - 0.5 ? "alerta" : "pos"}">${kBRL(m.com.saldo)}</span><span class="num">${m.ops.length ? kBRL(soma(m.ops, (o) => o.valor)) : "—"}</span></div>`).join("")}</div>
+      <p class="mini">Inclui faturas estimadas pela média dos últimos 3 meses de cada cartão, contas fixas e as entradas previstas. O que vai para o cartão volta como fatura no mês seguinte: confira se o plano não empurra o aperto para frente.</p>
+    </div>`;
+
+  const r1000 = (x) => brl(1000 * x);
+  const selicMes = Math.pow(1 + 0.1375, 1 / 12) - 1;
+  const comparar = `<div class="card">${cab("grafico", "Quanto custa ganhar 30 dias", `<span class="mini">sobre R$ 1.000</span>`)}
+      <div class="kv"><span>Pagar no cartão (${String(p.taxa).replace(".", ",")}%)</span><b class="num">${r1000(p.taxa / 100)}</b></div>
+      <div class="kv"><span>Cheque especial (teto de 8% ao mês)</span><b class="num crit">até ${r1000(0.08)}</b></div>
+      <div class="kv"><span>Atrasar boleto de consumo (multa 2% + juros 1% ao mês)</span><b class="num">${r1000(0.03)}</b></div>
+      <div class="kv"><span>Atrasar DAS (0,33% ao dia + juros)</span><b class="num">${r1000(Math.min(0.2, 0.0033 * 30) + 0.01)}</b></div>
+      <div class="kv forte"><span>Deixar guardado rendendo 100% do CDI</span><b class="num pos">+${r1000(selicMes)}</b></div>
+      <p class="mini">Pagar no cartão não é guardar dinheiro: com o dinheiro rendendo ~1% ao mês e o cartão custando ${String(p.taxa).replace(".", ",")}%, a diferença
+        sai do seu bolso. Vale como ponte para não entrar no cheque especial nem ficar sem caixa, desde que a fatura seja paga inteira no vencimento.</p>
+    </div>`;
+
+  const outras = `<div class="card">${cab("dica", "Outras formas de ganhar prazo")}
+      <ul class="sugs">
+        <li class="sug ok"><span class="sug-ic">${ic("calendario")}</span><div class="meio"><b>Mudar a data de vencimento</b><p>Peça aos credores (financiamentos, aluguel, escola, contador) para a conta vencer depois do salário. Custo zero e resolve todo mês.</p></div></li>
+        <li class="sug ok"><span class="sug-ic">${ic("relogio")}</span><div class="meio"><b>Negociar antes de vencer</b><p>Adiar ou parcelar direto com o credor costuma sair mais barato que a taxa do cartão, sem multa nem negativação.</p></div></li>
+        <li class="sug info"><span class="sug-ic">${ic("cartao")}</span><div class="meio"><b>Usar o melhor dia de compra</b><p>No dia do fechamento a compra vai para a próxima fatura: até ~40 dias pelo mesmo custo. O plano acima já escolhe esse dia.</p></div></li>
+        <li class="sug info"><span class="sug-ic">${ic("banco")}</span><div class="meio"><b>Crédito mais barato que ${String(p.taxa).replace(".", ",")}% ao mês</b><p>Empréstimo pessoal ou com garantia pode ter custo efetivo (CET) menor. Compare sempre pelo CET antes de contratar.</p></div></li>
+        <li class="sug alerta"><span class="sug-ic">${ic("alerta")}</span><div class="meio"><b>Atraso curto: só como último recurso</b><p>Em conta de consumo a multa é limitada a 2% + 1% ao mês, mais barato que o cartão, mas pode gerar cobrança e negativação. DAS atrasado deixa o CNPJ irregular.</p></div></li>
+        <li class="sug crit"><span class="sug-ic">${ic("alerta")}</span><div class="meio"><b>Nunca role a fatura</b><p>Pagamento mínimo, rotativo e parcelamento de fatura têm os juros mais altos do mercado e transformam a ponte em bola de neve.</p></div></li>
+      </ul></div>`;
+
+  return resumo + opsHtml + mesesHtml + cfgHtml + comparar + outras +
+    `<p class="rodape">Simulação com os seus dados e regras gerais. Confira as condições de cada credor e do app de pagamento. Não é recomendação financeira.</p>`;
+}
+
+async function salvarPonte(mudar, msg = "Plano recalculado") {
+  const novo = { ...ponteCfg(), ...mudar };
+  await executar(() => salvarPlano("ponte", novo), msg);
 }
 
 /** Valor guardado na reserva e meta. */
@@ -1680,8 +1986,29 @@ document.addEventListener("click", (ev) => {
   const t = ev.target.closest("[data-pagar],[data-receber],[data-limite],[data-editar],[data-seg],[data-seglanc],[data-fechar],#sair," +
     "[data-periodo],[data-sopend],[data-linha],[data-cartao],[data-voltar],[data-segcartao],[data-fatura]," +
     "[data-novocartao],[data-compra],[data-excluircompra],[data-editcompra],[data-editfatura]," +
-    "[data-ir],[data-reserva],[data-metameses],[data-recorrente],[data-lanc-receb]");
+    "[data-ir],[data-reserva],[data-metameses],[data-recorrente],[data-lanc-receb]," +
+    "[data-segplano],#pt-salvar,[data-ptparc],[data-ptcartao],[data-ptexcluir],[data-ptincluir],[data-ptfeito]");
   if (!t) return;
+  if (t.dataset.segplano) { E.segPlano = t.dataset.segplano; if (E.aba !== "plano") { location.hash = "#plano"; return; } window.scrollTo(0, 0); return render(); }
+  if (t.id === "pt-salvar") {
+    let meta, taxa;
+    try { meta = parseValor($("#pt-meta").value); taxa = parseValor($("#pt-taxa").value); } catch { return toast("Valor inválido"); }
+    if (taxa < 0 || taxa > 30) return toast("Taxa entre 0 e 30% ao mês");
+    return salvarPonte({ meta, taxa });
+  }
+  if (t.dataset.ptparc) return salvarPonte({ parcelas: +t.dataset.ptparc });
+  if (t.dataset.ptcartao) {
+    const ids = cartoes().filter((c) => c.disp != null && ciclosCartao(c)).map((c) => c.id), id = +t.dataset.ptcartao;
+    const atual = ponteCfg().cartoes || ids, novo = atual.includes(id) ? atual.filter((x) => x !== id) : [...atual, id];
+    return salvarPonte({ cartoes: novo.length === ids.length ? null : novo });
+  }
+  if (t.dataset.ptexcluir) return salvarPonte({ excluir: [...new Set([...(ponteCfg().excluir || []), t.dataset.ptexcluir])] }, "Essa conta não vai para o cartão");
+  if (t.dataset.ptincluir) return salvarPonte({ excluir: (ponteCfg().excluir || []).filter((x) => x !== t.dataset.ptincluir) });
+  if (t.dataset.ptfeito) {
+    const c = cartoes().find((x) => x.id === +t.dataset.ptcard);
+    return executar(() => sb.atualizar("dividas_compromissos", `id=eq.${t.dataset.ptfeito}`,
+      { status: "pago", data_pagamento: hojeISO(), forma_pagamento: `cartão ${nomeCartao(c)}`.slice(0, 40) }), "Marcada como paga no cartão ✔");
+  }
   if (t.dataset.ir) {
     ev.preventDefault();
     if (t.dataset.segalvo) E.segContas = t.dataset.segalvo;

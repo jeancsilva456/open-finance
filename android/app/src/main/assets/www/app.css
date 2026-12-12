@@ -346,3 +346,30 @@ i.ess, .q.ess { background: var(--c-ess); } i.est, .q.est { background: var(--c-
 .btn .ic { width: 18px; height: 18px; margin: -3px 6px 0 0; }
 .avisos-sync { margin: 8px 0 0; font-size: 12px; color: var(--alerta); }
 .tab-linha .tit .avatar.peq { width: 20px; height: 20px; border-radius: 6px; font-size: 7.5px; margin-right: 2px; }
+
+/* Plano › Pagar com cartão */
+.rotulo-mini { font-size: 12px; color: var(--sub); margin: 12px 0 0; font-weight: 600; }
+.chips-cartoes { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+.chips-cartoes button { display: flex; align-items: center; gap: 8px; border: 1px solid var(--linha); background: transparent; border-radius: 12px;
+  padding: 6px 10px 6px 6px; color: var(--sub); font-size: 12px; text-align: left; opacity: .55; }
+.chips-cartoes button.ativo { border-color: var(--pri); color: var(--txt); opacity: 1; background: color-mix(in srgb, var(--pri) 8%, transparent); }
+.chips-cartoes span { display: flex; flex-direction: column; max-width: 130px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chips-cartoes small { color: var(--sub); font-size: 10.5px; }
+.link-mini { border: 0; background: var(--trilho); border-radius: 8px; padding: 2px 8px; font-size: 12px; color: var(--sub); margin: 2px 0; }
+.ops-ponte .item { align-items: flex-start; }
+.ops-ponte .det b { color: var(--txt); }
+.acoes-mini { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.acoes-mini .acao { margin: 0; }
+.grade2 .mini small { display: block; font-size: 11px; color: var(--sub); font-weight: 400; }
+.tab-mes { font-size: 13px; }
+.tab-mes .th, .tab-mes .tr { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--linha); }
+.tab-mes .th { color: var(--sub); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; }
+.tab-mes .tr span:not(:first-child), .tab-mes .th span:not(:first-child) { text-align: right; }
+.grupo-ops { border-top: 1px solid var(--linha); }
+.grupo-ops:first-of-type { border-top: 0; }
+.grupo-ops summary { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; cursor: pointer; list-style: none; font-size: 14px; }
+.grupo-ops summary::-webkit-details-marker { display: none; }
+.grupo-ops summary span { text-align: right; font-size: 13px; color: var(--sub); }
+.grupo-ops summary small { display: block; font-size: 11px; color: var(--crit); }
+.grupo-ops summary b::before { content: "▸ "; color: var(--sub); }
+.grupo-ops[open] summary b::before { content: "▾ "; }
