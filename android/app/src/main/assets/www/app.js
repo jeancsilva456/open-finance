@@ -1302,7 +1302,7 @@ function htmlLancamentos(c, fats) {
   const soma = filtrados.reduce((s, t) => s + num(t.valor), 0);
   const cats = {};
   filtrados.filter((t) => num(t.valor) > 0).forEach((t) => { cats[t.categoria || "Outros"] = (cats[t.categoria || "Outros"] || 0) + num(t.valor); });
-  const topCats = Object.entries(cats).sort((a, b) => b[1] - a[1]).slice(0, 4);
+  const topCats = Object.entries(cats).sort((a, b) => b[1] - a[1]), totCats = topCats.reduce((a, [, v]) => a + v, 0) || 1;
   const linha = (t) => `<div class="compra" data-editcompra="${t.id}"><div class="meio"><div class="tit">${esc(t.estabelecimento)}${t.valor_manual != null || t.categoria_manual != null || t.estabelecimento_manual != null ? ` <span class="pill">editado</span>` : ""}</div>
       <div class="det">${dataBR(t.data_compra)} · ${esc(t.categoria || "")}${t.total_parcelas > 1 ? ` · <span class="pill parc">${t.parcela_atual}/${t.total_parcelas}</span>` : ""}${String(t.pluggy_tx_id).startsWith("manual-") ? " · manual" : ""}</div></div>
       <div class="v num ${num(t.valor) < 0 ? "pos" : ""}">${brl(t.valor)}${String(t.pluggy_tx_id).startsWith("manual-")
@@ -1326,7 +1326,9 @@ function htmlLancamentos(c, fats) {
   return chips + cab + `
     <input class="busca" type="search" id="busca-lanc" placeholder="Buscar estabelecimento ou categoria" value="${esc(E.busca)}">
     <div class="resumo-lanc"><span>${filtrados.length} lançamento${filtrados.length === 1 ? "" : "s"}</span><b class="num">${brl(soma)}</b></div>
-    ${topCats.length ? `<div class="cats-mini">${topCats.map(([n, v]) => `<span>${esc(n)} <b class="num">${brl(v)}</b></span>`).join("")}</div>` : ""}
+    ${topCats.length && !q ? `<details class="cats-fatura" ${E.catsAbertas ? "open" : ""}><summary><b>Por categoria</b><span>${topCats.length} ${topCats.length === 1 ? "categoria" : "categorias"} · toque para filtrar</span></summary>
+      ${topCats.map(([n, v]) => `<button class="cat cat-btn" data-filtrocat="${esc(n)}">${emoji(n)}<span class="nome">${esc(n)}</span><b class="num">${brl(v)}</b>
+        <span class="delta">${pct(v / totCats).replace(",0%", "%")}</span>${barra(v / topCats[0][1], null, true)}</button>`).join("")}</details>` : ""}
     <div class="compras-lista">${lista || `<div class="vazio">${q ? "Nada encontrado." : "Sem lançamentos nesta fatura."}</div>`}</div>`;
 }
 
@@ -1987,8 +1989,9 @@ document.addEventListener("click", (ev) => {
     "[data-periodo],[data-sopend],[data-linha],[data-cartao],[data-voltar],[data-segcartao],[data-fatura]," +
     "[data-novocartao],[data-compra],[data-excluircompra],[data-editcompra],[data-editfatura]," +
     "[data-ir],[data-reserva],[data-metameses],[data-recorrente],[data-lanc-receb]," +
-    "[data-segplano],#pt-salvar,[data-ptparc],[data-ptcartao],[data-ptexcluir],[data-ptincluir],[data-ptfeito]");
+    "[data-filtrocat],[data-segplano],#pt-salvar,[data-ptparc],[data-ptcartao],[data-ptexcluir],[data-ptincluir],[data-ptfeito]");
   if (!t) return;
+  if (t.dataset.filtrocat) { E.catsAbertas = true; E.busca = t.dataset.filtrocat; return render(); }
   if (t.dataset.segplano) { E.segPlano = t.dataset.segplano; if (E.aba !== "plano") { location.hash = "#plano"; return; } window.scrollTo(0, 0); return render(); }
   if (t.id === "pt-salvar") {
     let meta, taxa;

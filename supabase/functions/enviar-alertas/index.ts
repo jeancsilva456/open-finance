@@ -27,6 +27,7 @@ const addDias = (iso: string, n: number) => new Date(Date.parse(iso + "T00:00:00
 const difDias = (a: string, b: string) => Math.round((Date.parse(a) - Date.parse(b)) / 864e5);
 const MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
 const mesNome = (c: string) => `${MESES[+c.slice(5, 7) - 1]}/${c.slice(0, 4)}`;
+const addMes = (c: string, n: number) => new Date(Date.UTC(+c.slice(0, 4), +c.slice(5, 7) - 1 + n, 1)).toISOString().slice(0, 7);
 const quando = (d: number) => (d === 0 ? "HOJE" : d === 1 ? "amanhã" : `em ${d} dias`);
 const nomeCartao = (c?: Json | null) => String(c?.nome || c?.instituicao || "cartão").trim();
 
@@ -78,6 +79,18 @@ async function avaliar(db: SupabaseClient): Promise<Alerta[]> {
     alertas.push({ tipo: "LIMITE_85", chaves: [`LIMITE_85:${comp}`], comp, prioridade: 3, tags: ["warning"],
       titulo: `${pct(saidas / entradas)} da renda comprometida`,
       msg: `Entradas: ${brl(entradas)}\nSaídas do mês: ${brl(saidas)}\nSobram ${brl(entradas - saidas)} em ${mes}. Evite novas compras parceladas.` });
+  }
+
+  // 1b) próximos 2 meses: contas e faturas já lançadas acima da renda (a do mês ou, sem lançamento, a deste mês)
+  for (const k of [1, 2]) {
+    const c = addMes(comp, k), r = await resumoMes(db, c);
+    const renda = r.entradas > 0 ? r.entradas : entradas;
+    if (renda > 0 && r.saidas > renda) {
+      alertas.push({ tipo: "DEFICIT", chaves: [`DEFICIT:${c}`], comp: c, prioridade: 3, tags: ["rotating_light"],
+        titulo: `${mesNome(c)}: dívidas acima da renda`,
+        msg: `Contas e faturas já lançadas: ${brl(r.saidas)}\nRenda${r.entradas > 0 ? "" : " (estimada pela deste mês)"}: ${brl(renda)}\n` +
+          `Faltam ${brl(r.saidas - renda)}, sem contar novos gastos no cartão. Ajuste agora: troque vencimentos, corte gastos ou veja o plano "Pagar com cartão" no app.` });
+    }
   }
 
   // 2) vencimentos próximos (amanhã até hoje+DIAS); o dia do vencimento e os atrasos ficam com a cobrança a cada 2h
