@@ -7,7 +7,7 @@ import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
 type Json = Record<string, any>;
 const CORS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-cron-token, x-client-info",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 const API = "https://generativelanguage.googleapis.com/v1beta";
@@ -35,19 +35,26 @@ async function salvarCfg(db: SupabaseClient, chave: string, valor: string) {
 }
 
 /* ----------------------------------------------------------------- Gemini */
-async function gemini(key: string, modelo: string, corpo: Json) {
-  const r = await fetch(`${API}/models/${modelo}:generateContent`, {
-    method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": key }, body: JSON.stringify(corpo),
-  });
-  const j = await r.json().catch(() => ({}));
-  return { ok: r.ok, status: r.status, j };
+async function gemini(key: string, modelo: string, corpo: Json, ms = 40000): Promise<{ ok: boolean; status: number; j: Json }> {
+  try {
+    const r = await fetch(`${API}/models/${modelo}:generateContent`, {
+      method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": key }, body: JSON.stringify(corpo),
+      signal: AbortSignal.timeout(ms),
+    });
+    const j = await r.json().catch(() => ({}));
+    return { ok: r.ok, status: r.status, j };
+  } catch {
+    return { ok: false, status: 504, j: { error: { message: `${modelo} não respondeu em ${ms / 1000}s` } } };
+  }
 }
+const PING = { contents: [{ role: "user", parts: [{ text: "Responda apenas: ok" }] }], generationConfig: { maxOutputTokens: 20 } };
 /** Erro do Google em português. */
 function erroGoogle(status: number, j: Json): string {
   const m = String(j?.error?.message ?? "").slice(0, 160);
   if (status === 401) return "O Google recusou a chave (401). Confira se copiou a chave inteira; se continuar, crie outra no AI Studio.";
   if (status === 400 || status === 403) return `Chave do Gemini inválida ou sem permissão (${status}). ${m}`;
   if (status === 429) return "Limite do plano grátis do Gemini atingido. Tente de novo em 1 minuto.";
+  if (status === 500 || status === 503 || status === 504) return "Os modelos grátis do Gemini estão sobrecarregados agora. Tente de novo em alguns minutos.";
   return `Gemini ${status}: ${m}`;
 }
 const RESERVA = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
@@ -60,21 +67,38 @@ async function candidatos(key: string): Promise<string[]> {
   const ver = (n: string) => +(n.match(/gemini-(\d+(?:\.\d+)?)/)?.[1] ?? 0);
   const nomes = (j.models || []).filter((m: Json) => (m.supportedGenerationMethods || []).includes("generateContent"))
     .map((m: Json) => String(m.name).replace(/^models\//, ""))
-    .filter((n: string) => /^gemini-/.test(n) && !/image|tts|audio|live|thinking|exp|embed|pro|robotics|computer|nano/.test(n));
+    .filter((n: string) => /^gemini-/.test(n) && !/image|tts|audio|live|thinking|exp|embed|pro|robotics|computer|nano|transcribe|vision|code/.test(n));
   const pref = (n: string) => (n.includes("lite") ? 2 : n.includes("preview") ? 1 : 0);
   const lista = nomes.sort((a: string, b: string) => pref(a) - pref(b) || ver(b) - ver(a));
   return lista.length ? lista : RESERVA;
 }
-/** Escolhe o primeiro modelo que responde no plano da chave. */
-async function escolherModelo(key: string): Promise<string> {
-  let ultimo = "";
-  for (const m of (await candidatos(key)).slice(0, 8)) {
-    const t = await gemini(key, m, { contents: [{ role: "user", parts: [{ text: "Responda apenas: ok" }] }], generationConfig: { maxOutputTokens: 20 } });
-    if (t.ok) return m;
-    if (t.status === 401) throw new Error(erroGoogle(401, t.j));
-    ultimo = erroGoogle(t.status, t.j);
-  }
-  throw new Error(`Nenhum modelo Gemini respondeu com esta chave. ${ultimo}`);
+const TEMPORARIO = [500, 503, 504];
+/** Testa todos os modelos de uma vez e guarda a ordem: primeiro os que respondem agora, depois os só sobrecarregados.
+ *  Modelos aposentados (404) ou fora do plano grátis (429 de cota) ficam de fora. */
+async function ranquear(db: SupabaseClient, key: string) {
+  const lista = (await candidatos(key)).slice(0, 16);
+  const testes = await Promise.all(lista.map(async (m) => {
+    const t0 = Date.now();
+    const t = await gemini(key, m, PING, 15000);
+    return { m, status: t.status, ms: Date.now() - t0, erro: t.ok ? undefined : String(t.j?.error?.message ?? "").slice(0, 120) };
+  }));
+  if (testes.some((t) => t.status === 401)) throw new Error(erroGoogle(401, {}));
+  // entre os que respondem, o mais rápido primeiro (lite leva 5 s de desvantagem por ser mais simples)
+  const nota = (t: { m: string; ms: number }) => t.ms + (t.m.includes("lite") ? 5000 : 0);
+  const ok = testes.filter((t) => t.status === 200).sort((a, b) => nota(a) - nota(b)).map((t) => t.m);
+  const depois = testes.filter((t) => TEMPORARIO.includes(t.status)).map((t) => t.m);
+  const ordem = [...ok, ...depois];
+  if (ordem.length) await salvarCfg(db, "gemini_modelos", JSON.stringify(ordem));
+  if (ok.length) await salvarCfg(db, "gemini_modelo", ok[0]);
+  return { ok, ordem, testes };
+}
+/** Modelo que responde agora (ou erro explicando por quê). */
+async function escolherModelo(db: SupabaseClient, key: string): Promise<string> {
+  const { ok, ordem, testes } = await ranquear(db, key);
+  if (ok.length) return ok[0];
+  if (ordem.length) throw new Error(erroGoogle(503, {}));
+  const t = testes.find((t) => t.status !== 404) ?? testes[0];
+  throw new Error(`Nenhum modelo Gemini respondeu com esta chave. ${t ? erroGoogle(t.status, { error: { message: t.erro } }) : ""}`);
 }
 
 /* ----------------------------------------------------------------- contexto financeiro */
@@ -145,11 +169,16 @@ const FUNCOES = [
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  const inicio = Date.now();
   const db = createClient(Deno.env.get("SUPABASE_URL")!, chaveAdmin(), { auth: { persistSession: false } });
-  const jwt = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
-  const { data } = jwt ? await db.auth.getUser(jwt) : { data: { user: null } };
-  const email = data.user?.email?.toLowerCase();
-  if (!email || !(await db.from("app_usuarios").select("email").ilike("email", email).maybeSingle()).data) return resp(401, { erro: "não autorizado" });
+  const tokenCron = req.headers.get("x-cron-token");
+  const viaCron = !!tokenCron && tokenCron === (await cfg(db, "cron_token"));
+  if (!viaCron) {
+    const jwt = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
+    const { data } = jwt ? await db.auth.getUser(jwt) : { data: { user: null } };
+    const email = data.user?.email?.toLowerCase();
+    if (!email || !(await db.from("app_usuarios").select("email").ilike("email", email).maybeSingle()).data) return resp(401, { erro: "não autorizado" });
+  }
 
   const corpo = await req.json().catch(() => ({}));
   try {
@@ -157,18 +186,25 @@ Deno.serve(async (req: Request) => {
       const modelo = await cfg(db, "gemini_modelo");
       return resp(200, { configurado: !!(await cfg(db, "gemini_key")), modelo });
     }
+    if (corpo.acao === "diagnostico" && viaCron) {  // uso interno: quais modelos a chave enxerga e respondem agora
+      const r = await ranquear(db, await cfg(db, "gemini_key"));
+      return resp(200, { atual: await cfg(db, "gemini_modelo"), ...r });
+    }
     if (corpo.acao === "chave") {
       const key = String(corpo.chave ?? "").trim();
       if (!/^[A-Za-z0-9_.\-]{20,}$/.test(key)) return resp(400, { erro: "Cole a chave inteira (começa com AQ. ou AIza)" });
-      const modelo = await escolherModelo(key);
+      let modelo = "";
+      try { modelo = await escolherModelo(db, key); } catch (e: any) {
+        // chave aceita mas todos sobrecarregados agora: guarda assim mesmo e o chat tenta na hora da pergunta
+        if (!String(e.message).includes("sobrecarregados")) throw e;
+      }
       await salvarCfg(db, "gemini_key", key);
-      await salvarCfg(db, "gemini_modelo", modelo);
-      return resp(200, { ok: true, modelo });
+      return resp(200, { ok: true, modelo: modelo || "(escolhido na 1ª pergunta)" });
     }
     if (corpo.acao === "perguntar") {
       const key = await cfg(db, "gemini_key");
       if (!key) return resp(400, { erro: "Configure a chave do Gemini em Ajustes" });
-      let modelo = (await cfg(db, "gemini_modelo")) || (await escolherModelo(key));
+      let modelo = await cfg(db, "gemini_modelo");
       const msgs = (Array.isArray(corpo.mensagens) ? corpo.mensagens : []).slice(-12)
         .filter((m: Json) => m && typeof m.texto === "string" && m.texto.trim())
         .map((m: Json) => ({ role: m.papel === "model" ? "model" : "user", parts: [{ text: String(m.texto).slice(0, 4000) }] }));
@@ -180,11 +216,26 @@ Deno.serve(async (req: Request) => {
         tools: [{ functionDeclarations: FUNCOES }],
         generationConfig: { temperature: 0.3, maxOutputTokens: 2048 },
       };
-      let r = await gemini(key, modelo, pedido);
-      if (!r.ok && (r.status === 404 || r.status === 400 && /model/i.test(r.j?.error?.message ?? ""))) {  // modelo aposentado: escolhe outro
-        modelo = await escolherModelo(key); await salvarCfg(db, "gemini_modelo", modelo); r = await gemini(key, modelo, pedido);
+      let lista: string[] = [];
+      try { lista = JSON.parse(await cfg(db, "gemini_modelos") || "[]"); } catch { /* recalcula */ }
+      if (!modelo || !lista.length) { await ranquear(db, key).catch(() => null); modelo = await cfg(db, "gemini_modelo"); lista = JSON.parse(await cfg(db, "gemini_modelos") || "[]"); }
+      const fila = [...new Set([modelo, ...lista].filter(Boolean))];
+      if (!fila.length) fila.push(...RESERVA);
+      let r = { ok: false, status: 503, j: {} as Json };
+      for (const [i, m] of fila.slice(0, 6).entries()) {
+        const resta = inicio + 125000 - Date.now();  // a função tem ~150 s no plano grátis
+        if (resta < 12000) break;
+        const t = await gemini(key, m, pedido, Math.min(i === 0 ? 35000 : 25000, resta - 5000));
+        if (t.ok) {
+          r = t;
+          if (m !== modelo) { modelo = m; await salvarCfg(db, "gemini_modelo", m); }  // passa a usar o que respondeu
+          break;
+        }
+        if (t.status === 401 || t.status === 400 && !/model/i.test(t.j?.error?.message ?? "")) { r = t; break; }
+        if (r.status !== 429 || t.status === 429) r = t;  // guarda o erro mais útil
+        if (t.status === 404) await salvarCfg(db, "gemini_modelos", JSON.stringify(lista.filter((x) => x !== m)));
       }
-      if (!r.ok) return resp(r.status === 429 ? 429 : 502, { erro: erroGoogle(r.status, r.j) });
+      if (!r.ok) return resp(r.status === 429 ? 429 : TEMPORARIO.includes(r.status) ? 503 : 502, { erro: erroGoogle(r.status, r.j) });
       const partes = r.j?.candidates?.[0]?.content?.parts ?? [];
       const texto = partes.filter((p: Json) => p.text && !p.thought).map((p: Json) => p.text).join("").trim();
       const acoes = partes.filter((p: Json) => p.functionCall).map((p: Json) => ({ tipo: p.functionCall.name, args: p.functionCall.args ?? {} }))
