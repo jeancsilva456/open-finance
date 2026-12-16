@@ -42,25 +42,39 @@ async function gemini(key: string, modelo: string, corpo: Json) {
   const j = await r.json().catch(() => ({}));
   return { ok: r.ok, status: r.status, j };
 }
-/** Modelos Flash que aceitam generateContent, do mais novo para o mais simples (os nomes mudam com o tempo). */
+/** Erro do Google em português. */
+function erroGoogle(status: number, j: Json): string {
+  const m = String(j?.error?.message ?? "").slice(0, 160);
+  if (status === 401) return "O Google recusou a chave (401). Confira se copiou a chave inteira; se continuar, crie outra no AI Studio.";
+  if (status === 400 || status === 403) return `Chave do Gemini inválida ou sem permissão (${status}). ${m}`;
+  if (status === 429) return "Limite do plano grátis do Gemini atingido. Tente de novo em 1 minuto.";
+  return `Gemini ${status}: ${m}`;
+}
+const RESERVA = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
+/** Modelos de texto que aceitam generateContent, do mais novo para o mais simples (os nomes mudam com o tempo). */
 async function candidatos(key: string): Promise<string[]> {
   const r = await fetch(`${API}/models?pageSize=200`, { headers: { "x-goog-api-key": key } });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(r.status === 400 || r.status === 403 ? "Chave do Gemini inválida" : `Gemini ${r.status}: ${j?.error?.message ?? ""}`);
+  if (r.status === 401 || r.status === 403) throw new Error(erroGoogle(r.status, j));
+  if (!r.ok) return RESERVA;
   const ver = (n: string) => +(n.match(/gemini-(\d+(?:\.\d+)?)/)?.[1] ?? 0);
   const nomes = (j.models || []).filter((m: Json) => (m.supportedGenerationMethods || []).includes("generateContent"))
     .map((m: Json) => String(m.name).replace(/^models\//, ""))
-    .filter((n: string) => /^gemini-[\d.]+-flash(-lite)?(-\d+)?$/.test(n) && !/image|tts|audio|live|thinking|exp/.test(n));
-  const pref = (n: string) => (n.includes("lite") ? 1 : 0);
-  return nomes.sort((a: string, b: string) => pref(a) - pref(b) || ver(b) - ver(a));
+    .filter((n: string) => /^gemini-/.test(n) && !/image|tts|audio|live|thinking|exp|embed|pro|robotics|computer|nano/.test(n));
+  const pref = (n: string) => (n.includes("lite") ? 2 : n.includes("preview") ? 1 : 0);
+  const lista = nomes.sort((a: string, b: string) => pref(a) - pref(b) || ver(b) - ver(a));
+  return lista.length ? lista : RESERVA;
 }
 /** Escolhe o primeiro modelo que responde no plano da chave. */
 async function escolherModelo(key: string): Promise<string> {
-  for (const m of (await candidatos(key)).slice(0, 6)) {
+  let ultimo = "";
+  for (const m of (await candidatos(key)).slice(0, 8)) {
     const t = await gemini(key, m, { contents: [{ role: "user", parts: [{ text: "Responda apenas: ok" }] }], generationConfig: { maxOutputTokens: 20 } });
     if (t.ok) return m;
+    if (t.status === 401) throw new Error(erroGoogle(401, t.j));
+    ultimo = erroGoogle(t.status, t.j);
   }
-  throw new Error("Nenhum modelo Gemini disponível para esta chave");
+  throw new Error(`Nenhum modelo Gemini respondeu com esta chave. ${ultimo}`);
 }
 
 /* ----------------------------------------------------------------- contexto financeiro */
@@ -145,7 +159,7 @@ Deno.serve(async (req: Request) => {
     }
     if (corpo.acao === "chave") {
       const key = String(corpo.chave ?? "").trim();
-      if (!/^[A-Za-z0-9_\-]{20,}$/.test(key)) return resp(400, { erro: "Cole a chave inteira (começa com AIza...)" });
+      if (!/^[A-Za-z0-9_.\-]{20,}$/.test(key)) return resp(400, { erro: "Cole a chave inteira (começa com AQ. ou AIza)" });
       const modelo = await escolherModelo(key);
       await salvarCfg(db, "gemini_key", key);
       await salvarCfg(db, "gemini_modelo", modelo);
@@ -170,11 +184,7 @@ Deno.serve(async (req: Request) => {
       if (!r.ok && (r.status === 404 || r.status === 400 && /model/i.test(r.j?.error?.message ?? ""))) {  // modelo aposentado: escolhe outro
         modelo = await escolherModelo(key); await salvarCfg(db, "gemini_modelo", modelo); r = await gemini(key, modelo, pedido);
       }
-      if (!r.ok) {
-        const m = r.j?.error?.message ?? "";
-        return resp(r.status === 429 ? 429 : 502, { erro: r.status === 429 ? "Limite do plano grátis do Gemini atingido. Tente de novo em 1 minuto."
-          : r.status === 400 || r.status === 403 ? `Gemini recusou: ${m.slice(0, 160)}` : `Gemini ${r.status}: ${m.slice(0, 160)}` });
-      }
+      if (!r.ok) return resp(r.status === 429 ? 429 : 502, { erro: erroGoogle(r.status, r.j) });
       const partes = r.j?.candidates?.[0]?.content?.parts ?? [];
       const texto = partes.filter((p: Json) => p.text && !p.thought).map((p: Json) => p.text).join("").trim();
       const acoes = partes.filter((p: Json) => p.functionCall).map((p: Json) => ({ tipo: p.functionCall.name, args: p.functionCall.args ?? {} }))

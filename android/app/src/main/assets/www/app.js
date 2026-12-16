@@ -1190,9 +1190,9 @@ function abrirAjustes() {
       <p class="mini">Resumo do dia às 10h e 16h. No vencimento, um aviso por conta a cada 2h (08h às 22h) com o botão <b>Pagar no Mercado Pago</b>, até marcar como paga.</p></div>
     <div class="bloco">${cab("chat", "Assistente (Gemini)")}
       <div class="det">${E.iaOk ? `✔ Configurado${E.iaModelo ? ` · ${esc(E.iaModelo)}` : ""}` : E.iaOk === false ? "Sem chave configurada" : "Toque no balão no topo para conversar."}</div>
-      <label>Chave da API do Gemini<input id="ia-chave" type="password" autocomplete="off" autocapitalize="off" placeholder="${E.iaOk ? "trocar a chave (AIza…)" : "AIza…"}"></label>
+      <label>Chave da API do Gemini<input id="ia-chave" type="password" autocomplete="off" autocapitalize="off" placeholder="${E.iaOk ? "trocar a chave" : "AQ.… ou AIza…"}"></label>
       <button class="btn" id="ia-salvar">Salvar chave</button>
-      <p class="mini">Crie grátis em aistudio.google.com › Get API key. A chave fica guardada no servidor, não no aparelho. No plano grátis, o Google pode usar e revisar o que é enviado (seus dados financeiros).</p></div>
+      <p class="mini">Crie grátis em aistudio.google.com › Get API key › Copiar chave. A chave fica guardada no servidor, não no aparelho. No plano grátis, o Google pode usar e revisar o que é enviado (seus dados financeiros).</p></div>
     <div class="bloco">${cab("escudo", "Reserva de emergência")}
       <button class="btn" data-reserva>Atualizar valor guardado e meta</button></div>
     <button class="btn perigo" id="sair">${ic("sair")} Sair (${esc(sb.sessao?.email || "")})</button>
