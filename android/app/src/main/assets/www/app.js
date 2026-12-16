@@ -62,6 +62,8 @@ const ICONES = {
   sino: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
   pizza: '<path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/>',
   sair: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 17l5-5-5-5M15 12H4"/>',
+  chat: '<path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H9l-5 4z"/><path d="M8 9h8M8 12h5"/>',
+  lixo: '<path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13M9 7V4h6v3"/>',
   folga: '<path d="M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18z"/><path d="M8.5 12h7M12 8.5v7"/>',
 };
 const ic = (n, cls = "") => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONES[n] || ""}</svg>`;
@@ -1186,6 +1188,11 @@ function abrirAjustes() {
       <p class="mini">Automático todo dia às 07h55.</p></div>
     <div class="bloco">${cab("sino", "Notificações no Pushover")}
       <p class="mini">Resumo do dia às 10h e 16h. No vencimento, um aviso por conta a cada 2h (08h às 22h) com o botão <b>Pagar no Mercado Pago</b>, até marcar como paga.</p></div>
+    <div class="bloco">${cab("chat", "Assistente (Gemini)")}
+      <div class="det">${E.iaOk ? `✔ Configurado${E.iaModelo ? ` · ${esc(E.iaModelo)}` : ""}` : E.iaOk === false ? "Sem chave configurada" : "Toque no balão no topo para conversar."}</div>
+      <label>Chave da API do Gemini<input id="ia-chave" type="password" autocomplete="off" autocapitalize="off" placeholder="${E.iaOk ? "trocar a chave (AIza…)" : "AIza…"}"></label>
+      <button class="btn" id="ia-salvar">Salvar chave</button>
+      <p class="mini">Crie grátis em aistudio.google.com › Get API key. A chave fica guardada no servidor, não no aparelho. No plano grátis, o Google pode usar e revisar o que é enviado (seus dados financeiros).</p></div>
     <div class="bloco">${cab("escudo", "Reserva de emergência")}
       <button class="btn" data-reserva>Atualizar valor guardado e meta</button></div>
     <button class="btn perigo" id="sair">${ic("sair")} Sair (${esc(sb.sessao?.email || "")})</button>
@@ -1971,6 +1978,132 @@ async function salvarLancamento(form) {
   return linhas.length;
 }
 
+
+/* ------------------------------------------------------------------ assistente (chat com o Gemini) */
+E.chat = store.get("chat", []);
+const SUGESTOES_CHAT = ["Quanto gastei no mercado este mês?", "Quais contas vencem esta semana?", "Quanto consigo guardar em janeiro?",
+  "Onde estou gastando mais que o normal?", "Lance uma conta de R$ 150 do dentista para dia 20"];
+
+async function chamarFuncao(nome, corpo) {
+  await sb.garantirToken();
+  const { url, key } = sb.cfg();
+  const r = await fetch(`${url}/functions/v1/${nome}`, {
+    method: "POST", headers: { apikey: key, Authorization: `Bearer ${sb.sessao.token}`, "Content-Type": "application/json" }, body: JSON.stringify(corpo),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.erro || `Erro ${r.status}`);
+  return j;
+}
+
+/** Números que o app já calcula (saúde, quanto guardar, caixa, plano do cartão), enviados junto com a pergunta. */
+function derivadosChat() {
+  try {
+    E.cache = {};
+    const hc = hojeComp(), m = mesResumo(hc), s = saude(), a = aporte(hc), cx = caixa(), r = reserva(), p = planejarPonte(), cd = cenarioDatas();
+    return {
+      mes_atual: { mes: hc, entradas: m.entradas, saidas_total: m.saidas, resultado: m.resultado, falta_pagar: m.pend, falta_receber: m.previstas },
+      saude_financeira: { nota: s.nota, rotulo: s.rotulo, fatores: s.fatores.map((f) => `${f.nome}: ${f.val}`) },
+      quanto_guardar_no_mes: { sobra_base: a.base, sugerido: a.total, passos: a.passos.map((x) => `${x.txt}: ${x.v}`) },
+      caixa: cx && { saldo_hoje: cx.saldo, proximo_recebimento: cx.prox?.descricao ?? null, data_recebimento: cx.prox?.data_prevista ?? null,
+        contas_ate_o_recebimento: cx.ateProx, previsao_fim_do_mes: cx.previsaoFim },
+      reserva_emergencia: { guardado: r.informada ? r.atual : null, meta: r.meta, meses_meta: r.meses, custo_essencial_mes: r.custo },
+      projecao_6_meses: projecao6().map((x) => ({ mes: x.comp, compromissos_conhecidos: x.saidas, renda: x.renda, renda_estimada: x.rendaEst })),
+      plano_pagar_com_cartao: { saldo_minimo: p.meta, total_no_cartao: p.totalCartao, taxas: p.custo,
+        operacoes: p.ops.slice(0, 8).map((o) => `${o.desc} ${o.valor} no ${nomeCartao(o.cartao)} em ${o.pagarEm} (fatura ${o.fatura})`) },
+      trocar_vencimentos: cd && { dia_do_salario: cd.dia, menor_saldo_atual: cd.sem.saldo, menor_saldo_trocando: cd.com.saldo, contas: cd.contas.slice(0, 6) },
+      sugestoes_do_app: sugestoes().map((x) => x.titulo),
+    };
+  } catch (e) { return { erro: String(e.message || e) }; }
+}
+
+const mdLite = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/^\s*[-•*]\s+/gm, "• ").replace(/\n/g, "<br>");
+function descreverAcao(a) {
+  const x = a.args || {};
+  if (a.tipo === "lancar_divida") return `Lançar conta: <b>${esc(x.descricao)}</b> · ${brl(x.valor)}${x.parcelas > 1 ? ` × ${x.parcelas}` : ""} · vence ${dataBR(x.data_vencimento)}${x.recorrente ? " · todo mês" : ""}`;
+  if (a.tipo === "lancar_recebimento") return `Lançar entrada: <b>${esc(x.descricao)}</b> · ${brl(x.valor)} · ${dataBR(x.data_prevista)}${x.ja_recebido ? " · já recebido" : ""}${x.recorrente ? " · todo mês" : ""}`;
+  if (a.tipo === "marcar_divida_paga") return `Marcar como paga: <b>${esc(x.descricao)}</b>${x.valor ? ` · ${brl(x.valor)}` : ""}`;
+  if (a.tipo === "marcar_fatura_paga") return `Marcar fatura como paga: <b>${esc(x.cartao)}</b>${x.valor ? ` · ${brl(x.valor)}` : ""}`;
+  return esc(a.tipo);
+}
+const salvarChat = () => store.set("chat", E.chat.slice(-30));
+
+function renderChat() {
+  const el = $("#chat-msgs");
+  if (!el) return;
+  const intro = `<div class="chat-intro">${ic("chat")}<b>Pergunte sobre suas finanças</b>
+      <p>Respondo com os dados do app: contas, faturas, gastos por categoria, plano e projeção. Também lanço contas e marco como pagas, sempre com a sua confirmação.</p>
+      ${E.iaOk === false ? `<div class="aviso alerta">${ic("alerta")}<span>Falta a chave do Gemini. <a href="#" data-iaajustes>Configurar em Ajustes</a></span></div>` : ""}
+      <div class="chips-chat">${SUGESTOES_CHAT.map((s) => `<button data-chatsug="${esc(s)}">${esc(s)}</button>`).join("")}</div></div>`;
+  el.innerHTML = (E.chat.length ? E.chat.map((m, i) => `<div class="msg ${m.papel}${m.erro ? " erro" : ""}">${mdLite(m.texto)}
+      ${(m.acoes || []).map((a, k) => `<div class="acao-chat ${a.estado || ""}">${descreverAcao(a)}${a.estado === "feito" ? `<div class="pos">✔ Feito</div>`
+        : a.estado === "cancelado" ? `<div class="sub">Cancelado</div>` : `<div class="acoes-mini"><button class="acao" data-chatok="${i}:${k}">Confirmar</button>
+        <button class="acao" data-chatnao="${i}:${k}">Cancelar</button></div>`}</div>`).join("")}</div>`).join("") : intro)
+    + (E.chatPensando ? `<div class="msg model pensando"><i></i><i></i><i></i></div>` : "");
+  el.scrollTop = el.scrollHeight;
+}
+
+async function abrirChat() {
+  $("#chat").hidden = false; document.body.classList.add("com-chat");
+  renderChat();
+  if (E.iaOk == null) chamarFuncao("assistente", { acao: "status" }).then((j) => { E.iaOk = !!j.configurado; E.iaModelo = j.modelo; renderChat(); }).catch(() => {});
+}
+function fecharChat() { $("#chat").hidden = true; document.body.classList.remove("com-chat"); }
+
+async function enviarChat(texto) {
+  texto = String(texto || "").trim();
+  if (!texto || E.chatPensando) return;
+  E.chat.push({ papel: "user", texto }); E.chatPensando = true; renderChat(); salvarChat();
+  try {
+    const historico = E.chat.filter((m) => !m.erro).map((m) => ({ papel: m.papel, texto: m.texto + (m.acoes?.length
+      ? `\n[ações propostas: ${m.acoes.map((a) => `${a.tipo} ${JSON.stringify(a.args)} → ${a.estado || "aguardando confirmação"}`).join("; ")}]` : "") }));
+    const j = await chamarFuncao("assistente", { acao: "perguntar", mensagens: historico, derivados: derivadosChat() });
+    E.iaOk = true;
+    E.chat.push({ papel: "model", texto: j.texto || "", acoes: j.acoes || [] });
+  } catch (e) {
+    if (/chave do Gemini/i.test(e.message)) E.iaOk = false;
+    E.chat.push({ papel: "model", texto: `⚠ ${e.message}`, erro: true });
+  }
+  E.chatPensando = false; salvarChat(); renderChat();
+}
+
+/** Executa uma ação proposta pelo assistente, depois que o usuário confirma. */
+async function executarAcaoChat(i, k) {
+  const a = E.chat[i]?.acoes?.[k];
+  if (!a || a.estado) return;
+  const x = a.args || {}, dataOk = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || "").slice(0, 10));
+  try {
+    if (a.tipo === "lancar_divida") {
+      const valor = cent(num(x.valor)), data = String(x.data_vencimento || "").slice(0, 10);
+      if (!(valor > 0) || !dataOk(data) || !String(x.descricao || "").trim()) throw new Error("Descrição, valor ou data inválidos");
+      const total = num(x.parcelas) > 1 ? Math.min(120, Math.round(num(x.parcelas))) : null, grupo = total ? uuid() : null, linhas = [];
+      for (let p = 1; p <= (total || 1); p++) {
+        const venc = addMeses(data, p - 1);
+        linhas.push({ competencia: compDe(venc), descricao: String(x.descricao).trim().slice(0, 120), categoria: x.categoria || "Dívidas",
+          credor: x.credor || null, valor, data_vencimento: venc, parcela_atual: total ? p : null, total_parcelas: total,
+          taxa_juros_mensal: 0, status: "pendente", recorrente: !total && !!x.recorrente, grupo_id: grupo });
+      }
+      await sb.inserir("dividas_compromissos", linhas);
+    } else if (a.tipo === "lancar_recebimento") {
+      const valor = cent(num(x.valor)), data = String(x.data_prevista || "").slice(0, 10), rec = !!x.ja_recebido;
+      if (!(valor > 0) || !dataOk(data) || !String(x.descricao || "").trim()) throw new Error("Descrição, valor ou data inválidos");
+      await sb.inserir("recebimentos", [{ competencia: compDe(data), descricao: String(x.descricao).trim().slice(0, 120), categoria: x.categoria || "Outros",
+        origem: "manual", valor_previsto: valor, valor_recebido: rec ? valor : 0, data_prevista: data, data_efetiva: rec ? data : null,
+        recorrente: !!x.recorrente, status: rec ? "recebido" : "previsto" }]);
+    } else if (a.tipo === "marcar_divida_paga") {
+      const d = acharPorId(todasDividas(), x.id);
+      if (!d) throw new Error("Conta não encontrada");
+      await sb.atualizar("dividas_compromissos", `id=eq.${d.id}`, { status: "pago", data_pagamento: hojeISO() });
+    } else if (a.tipo === "marcar_fatura_paga") {
+      const f = acharPorId(todasFaturas(), x.id);
+      if (!f) throw new Error("Fatura não encontrada");
+      await sb.atualizar("faturas_cartao", `id=eq.${f.id}`, { status: "paga" });
+    } else throw new Error("Ação desconhecida");
+    a.estado = "feito"; toast("Feito ✔");
+    await carregar();
+  } catch (e) { if (e.message !== "401") toast(e.message); }
+  salvarChat(); renderChat();
+}
+
 /* ------------------------------------------------------------------ navegação e eventos */
 function irPara(aba) {
   const nova = ["painel", "cartoes", "contas", "lancar", "plano"].includes(aba) ? aba : "painel";
@@ -1989,8 +2122,20 @@ document.addEventListener("click", (ev) => {
     "[data-periodo],[data-sopend],[data-linha],[data-cartao],[data-voltar],[data-segcartao],[data-fatura]," +
     "[data-novocartao],[data-compra],[data-excluircompra],[data-editcompra],[data-editfatura]," +
     "[data-ir],[data-reserva],[data-metameses],[data-recorrente],[data-lanc-receb]," +
+    "[data-chatsug],[data-chatok],[data-chatnao],[data-iaajustes],#ia-salvar," +
     "[data-filtrocat],[data-segplano],#pt-salvar,[data-ptparc],[data-ptcartao],[data-ptexcluir],[data-ptincluir],[data-ptfeito]");
   if (!t) return;
+  if (t.dataset.chatsug) return enviarChat(t.dataset.chatsug);
+  if (t.dataset.chatok) { const [i, k] = t.dataset.chatok.split(":").map(Number); t.disabled = true; return executarAcaoChat(i, k); }
+  if (t.dataset.chatnao) { const [i, k] = t.dataset.chatnao.split(":").map(Number); const a = E.chat[i]?.acoes?.[k]; if (a) a.estado = "cancelado"; salvarChat(); return renderChat(); }
+  if (t.dataset.iaajustes !== undefined) { ev.preventDefault(); fecharChat(); return abrirAjustes(); }
+  if (t.id === "ia-salvar") {
+    const chave = $("#ia-chave").value.trim();
+    if (!chave) return toast("Cole a chave do Gemini");
+    t.disabled = true; t.textContent = "Testando a chave…";
+    return chamarFuncao("assistente", { acao: "chave", chave }).then((j) => { E.iaOk = true; E.iaModelo = j.modelo; fecharFolha(); toast(`Assistente pronto ✔ (${j.modelo})`); })
+      .catch((e) => { t.disabled = false; t.textContent = "Salvar chave"; toast(e.message); });
+  }
   if (t.dataset.filtrocat) { E.catsAbertas = true; E.busca = t.dataset.filtrocat; return render(); }
   if (t.dataset.segplano) { E.segPlano = t.dataset.segplano; if (E.aba !== "plano") { location.hash = "#plano"; return; } window.scrollTo(0, 0); return render(); }
   if (t.id === "pt-salvar") {
@@ -2093,6 +2238,12 @@ $("#mes-ant").onclick = () => { E.comp = addMeses(E.comp + "-01", -1).slice(0, 7
 $("#mes-prox").onclick = () => { E.comp = addMeses(E.comp + "-01", 1).slice(0, 7); carregar(); };
 $("#recarregar").onclick = () => carregar();
 $("#ajustes").onclick = () => abrirAjustes();
+$("#assistente").onclick = () => abrirChat();
+$("#chat-fechar").onclick = () => fecharChat();
+$("#chat-limpar").onclick = () => { if (E.chatPensando) return; E.chat = []; salvarChat(); renderChat(); };
+$("#chat-form").onsubmit = (ev) => { ev.preventDefault(); const t = $("#chat-txt"); const v = t.value; t.value = ""; t.style.height = ""; enviarChat(v); };
+$("#chat-txt").addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); $("#chat-form").requestSubmit(); } });
+$("#chat-txt").addEventListener("input", (ev) => { const t = ev.target; t.style.height = ""; t.style.height = Math.min(120, t.scrollHeight) + "px"; });
 
 /* ------------------------------------------------------------------ login */
 function mostrarLogin(msg = "") {
