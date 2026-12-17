@@ -45,7 +45,19 @@ export default {
     "Taxes": "Impostos e taxas",
     "Bank fees": "Impostos e taxas",
     "Interests charged": "Juros e encargos",
-    "Late payment and overdraft costs": "Juros e encargos"
+    "Late payment and overdraft costs": "Juros e encargos",
+    "Tax on financial operations": "Impostos e taxas",
+    "Utilities": "Contas e boletos",
+    "Transfers": "Pix e transferências",
+    "Transfer - PIX": "Pix e transferências",
+    "Transfer - TED": "Pix e transferências",
+    "Transfer - Bank slip": "Contas e boletos",
+    "Services": "Serviços",
+    "Healthcare": "Saúde",
+    "Food and drinks": "Alimentação",
+    "Transportation": "Transporte",
+    "Vehicle maintenance": "Transporte",
+    "Automotive": "Transporte"
   },
   "palavras_chave": {
     "Assinaturas": [

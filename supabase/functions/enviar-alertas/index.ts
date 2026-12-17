@@ -1,6 +1,7 @@
 // Motor de alertas -> push no celular via Pushover. Versão Edge Function de financas/alertas.py.
 // Chamada por pg_cron (x-cron-token) ou pelo app (JWT do usuário autorizado).
-// corpo: { "modo": "rotina" | "teste" | "simular" | "cobranca", "simular"?: true }
+// corpo: { "modo": "rotina" | "teste" | "simular" | "cobranca" | "semanal", "simular"?: true }
+// semanal: toda segunda, resumo da semana (gastos, categorias, orçamento, o que vence e como está o mês).
 // cobranca: a cada 2h, lembra tudo que venceu (hoje ou antes) e ainda não foi marcado como pago.
 // Canal: Pushover (config_interna pushover_token/pushover_user ou secrets); ntfy só enquanto o Pushover não estiver configurado.
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
@@ -44,17 +45,39 @@ function listar(itens: string[]): string {
   return itens.slice(0, MAX_ITENS).join("\n") + (extra > 0 ? `\n… e mais ${extra}` : "");
 }
 
+const fimMes = (c: string) => new Date(Date.UTC(+c.slice(0, 4), +c.slice(5, 7), 0)).toISOString().slice(0, 10);
+/** Gastos (view v_gastos: cartão pela data da compra + débitos da conta que são gasto) entre duas datas. */
+async function gastosEntre(db: SupabaseClient, de: string, ate: string): Promise<Json[]> {
+  return chk(db.from("v_gastos").select("origem,data,descricao,categoria,valor").gte("data", de).lte("data", ate).limit(10000));
+}
+const somaV = (l: Json[]) => l.reduce((s, g) => s + N(g.valor), 0);
+function porCategoria(l: Json[]): Record<string, number> {
+  const o: Record<string, number> = {};
+  for (const g of l) o[g.categoria] = (o[g.categoria] ?? 0) + N(g.valor);
+  return o;
+}
+
 async function resumoMes(db: SupabaseClient, comp: string) {
-  const [receb, divs, fats] = await Promise.all([
+  const [receb, divs, fats, deb] = await Promise.all([
     chk(db.from("recebimentos").select("valor_previsto,valor_recebido,status").eq("competencia", comp)),
     chk(db.from("dividas_compromissos").select("id,descricao,valor,data_vencimento,taxa_juros_mensal,status").eq("competencia", comp)),
     chk(db.from("faturas_cartao").select("valor_total,status").eq("competencia", comp)),
+    chk(db.from("v_gastos").select("valor").eq("origem", "conta").gte("data", comp + "-01").lte("data", fimMes(comp))),
   ]);
   const entradas = receb.reduce((s: number, r: Json) => s + (N(r.valor_recebido) || N(r.valor_previsto)), 0);
   const divPend = divs.filter((d: Json) => d.status !== "pago");
-  // saídas do mês inteiro (pagas e pendentes), como no app: o comprometimento é sobre o mês todo
-  const saidas = fats.reduce((s: number, f: Json) => s + N(f.valor_total), 0) + divs.reduce((s: number, d: Json) => s + N(d.valor), 0);
+  // saídas do mês inteiro (pagas e pendentes) + débito/Pix/boletos da conta que são gasto, como no app
+  const saidas = fats.reduce((s: number, f: Json) => s + N(f.valor_total), 0) + divs.reduce((s: number, d: Json) => s + N(d.valor), 0) + somaV(deb);
   return { entradas, saidas, divPend };
+}
+
+/** Orçamento por categoria (planejamento.orcamentos) x gastos do mês. */
+async function orcamentoMes(db: SupabaseClient, comp: string) {
+  const lim = (await db.from("planejamento").select("valor").eq("chave", "orcamentos").maybeSingle()).data?.valor ?? {};
+  const cats = Object.entries(lim as Record<string, number>).filter(([, v]) => N(v) > 0);
+  if (!cats.length) return [];
+  const pc = porCategoria(await gastosEntre(db, comp + "-01", fimMes(comp)));
+  return cats.map(([cat, v]) => ({ cat, limite: N(v), gasto: pc[cat] ?? 0, fr: (pc[cat] ?? 0) / N(v) })).sort((a, b) => b.fr - a.fr);
 }
 
 async function avaliar(db: SupabaseClient): Promise<Alerta[]> {
@@ -130,7 +153,47 @@ async function avaliar(db: SupabaseClient): Promise<Alerta[]> {
         msg: `Disponível ${brl(c.limite_disponivel)} de ${brl(c.limite_total)}. Segure novas compras neste cartão.` });
     }
   }
+  // 5) orçamento por categoria: 80% ou mais do limite do mês
+  const orc = (await orcamentoMes(db, comp)).filter((o) => o.fr >= 0.8);
+  if (orc.length) {
+    const estourou = orc.filter((o) => o.fr >= 1);
+    alertas.push({ tipo: "ORCAMENTO", chaves: orc.map((o) => `ORC:${o.cat}:${comp}`), comp, prioridade: estourou.length ? 4 : 3, tags: ["dart"],
+      titulo: estourou.length ? `Orçamento estourado: ${estourou.map((o) => o.cat).join(", ")}` : `Orçamento perto do limite: ${orc.map((o) => o.cat).join(", ")}`,
+      msg: listar(orc.map((o) => `• ${o.cat}: ${brl(o.gasto)} de ${brl(o.limite)} (${pct(o.fr)})${o.fr >= 1 ? ` · passou ${brl(o.gasto - o.limite)}` : ` · restam ${brl(o.limite - o.gasto)}`}`)) });
+  }
   return alertas;
+}
+
+/** Resumo da semana (segunda a domingo anteriores), enviado às segundas. */
+async function semanal(db: SupabaseClient): Promise<Msg> {
+  const hoje = hojeSP(), ate = addDias(hoje, -1), de = addDias(hoje, -7), antDe = addDias(hoje, -14), antAte = addDias(hoje, -8);
+  const comp = hoje.slice(0, 7);
+  const [sem, ant, divV, fatV, orc, mes] = await Promise.all([
+    gastosEntre(db, de, ate), gastosEntre(db, antDe, antAte),
+    chk(db.from("dividas_compromissos").select("descricao,valor,data_vencimento").eq("status", "pendente").gte("data_vencimento", hoje).lte("data_vencimento", addDias(hoje, 7))),
+    chk(db.from("faturas_cartao").select("valor_total,data_vencimento,contas_conectadas(nome,instituicao)").in("status", ["aberta", "fechada"])
+      .gte("data_vencimento", hoje).lte("data_vencimento", addDias(hoje, 7))),
+    orcamentoMes(db, comp), resumoMes(db, comp),
+  ]);
+  const tot = somaV(sem), totAnt = somaV(ant);
+  const cats = Object.entries(porCategoria(sem)).sort((a, b) => b[1] - a[1]).slice(0, 4);
+  const maiores = [...sem].sort((a, b) => N(b.valor) - N(a.valor)).slice(0, 3);
+  const venc = [...divV.map((d: Json) => ({ v: d.data_vencimento, nome: d.descricao, valor: N(d.valor) })),
+    ...fatV.filter((f: Json) => N(f.valor_total) > 0).map((f: Json) => ({ v: f.data_vencimento, nome: `Fatura ${nomeCartao(f.contas_conectadas)}`, valor: N(f.valor_total) }))]
+    .sort((a, b) => a.v.localeCompare(b.v));
+  const varia = totAnt > 0 ? tot / totAnt - 1 : null;
+  const L: string[] = [];
+  L.push(`Gastou ${brl(tot)} de ${ddmm(de)} a ${ddmm(ate)}` + (varia == null ? "" : Math.abs(varia) < 0.05 ? " (igual à semana anterior)."
+    : ` (${varia > 0 ? "▲" : "▼"} ${pct(Math.abs(varia))} vs. semana anterior: ${brl(totAnt)}).`));
+  if (cats.length) L.push(`\nOnde foi:\n${cats.map(([c, v]) => `• ${c}: ${brl(v)}`).join("\n")}`);
+  if (maiores.length) L.push(`\nMaiores:\n${maiores.map((g) => `• ${ddmm(g.data)} ${String(g.descricao ?? "").slice(0, 34)}: ${brl(g.valor)}`).join("\n")}`);
+  const orcAlerta = orc.filter((o) => o.fr >= 0.8);
+  if (orcAlerta.length) L.push(`\nOrçamento do mês:\n${orcAlerta.map((o) => `• ${o.cat}: ${pct(o.fr)} (${brl(o.gasto)} de ${brl(o.limite)})`).join("\n")}`);
+  L.push(venc.length ? `\nVence nos próximos 7 dias (${brl(venc.reduce((s, i) => s + i.valor, 0))}):\n${listar(venc.map((i) => `• ${ddmm(i.v)} ${i.nome}: ${brl(i.valor)}`))}`
+    : "\nNada vence nos próximos 7 dias.");
+  const res = mes.entradas - mes.saidas;
+  L.push(`\n${mesNome(comp)}: entradas ${brl(mes.entradas)} · saídas ${brl(mes.saidas)} · ${res >= 0 ? "sobra" : "falta"} ${brl(Math.abs(res))}`);
+  return { titulo: `🗓️ Sua semana · gastou ${brl(tot)}`, msg: L.join("\n"), prioridade: 3, tags: ["calendar"] };
 }
 
 /** Cobrança: um aviso por conta que vence hoje ou já venceu (últimos 45 dias) e não está paga,
@@ -262,6 +325,14 @@ Deno.serve(async (req: Request) => {
         try { await enviarPush(db, m); enviados.push(m.titulo); } catch (e: any) { falhas.push(`${m.titulo}: ${e.message}`); }
       }
       return resp(falhas.length && !enviados.length ? 502 : 200, { enviados: enviados.length, alertas: enviados, falhas });
+    }
+
+    if (corpo.modo === "semanal") {
+      const m = await semanal(db);
+      if (m.msg.length > 1024) m.msg = m.msg.slice(0, 1000).replace(/\n[^\n]*$/, "") + "\n… (veja no app)";
+      if (corpo.simular) return resp(200, { simulacao: [{ tipo: "SEMANAL", titulo: m.titulo, msg: m.msg }] });
+      const canal = await enviarPush(db, m);
+      return resp(200, { enviados: 1, canal, alertas: [m.titulo] });
     }
 
     const alertas = await avaliar(db);

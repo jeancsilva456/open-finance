@@ -143,7 +143,7 @@ async function sincronizar(db: SupabaseClient, pg: Pluggy, itens: string[], resu
         resumo.contas++;
         const txs = await pg.transacoes(acc.id, desde, hoje);
         if (cartao) await syncCartao(db, pg, conta, acc, txs, hoje, desde, resumo);
-        else await syncContaCorrente(db, txs, resumo);
+        else await syncContaCorrente(db, conta.id, txs, resumo);
       } catch (e: any) {
         resumo.avisos.push(`Conta ${acc.name ?? acc.id}: ${e.message}`);
       }
@@ -288,7 +288,30 @@ async function syncCartao(db: SupabaseClient, pg: Pluggy, conta: Json, acc: Json
   }
 }
 
-async function syncContaCorrente(db: SupabaseClient, txs: Json[], resumo: Json) {
+/** Guarda débitos e créditos da conta. A classificação (gasto, fatura, transferência, investimento, conta lançada)
+ *  e a baixa automática ficam na função do banco classificar_transacoes_conta(), chamada no fim da sincronização. */
+async function guardarTransacoesConta(db: SupabaseClient, contaId: number, txs: Json[], resumo: Json) {
+  if (!txs.length) return;
+  const existentes = new Set((await chk(db.from("transacoes_conta").select("pluggy_tx_id").eq("conta_id", contaId)))
+    .map((r: Json) => r.pluggy_tx_id));
+  const novas: Json[] = [], atualiza: Json[] = [];
+  for (const tx of txs) {
+    const valor = D(Math.abs(tx.amount ?? 0)), desc = String(tx.description ?? "").slice(0, 200);
+    if (!valor) continue;
+    const base = { pluggy_tx_id: tx.id, conta_id: contaId, data: dia(tx.date)!, descricao: desc, valor,
+      tipo: tx.type === "CREDIT" ? "CREDIT" : "DEBIT", categoria_pluggy: tx.category ?? null, categoria: categorizar(desc, tx.category) };
+    if (existentes.has(tx.id)) atualiza.push(base); // natureza, vínculos e ajustes do usuário ficam como estão
+    else novas.push({ ...base, natureza: "nova" });
+  }
+  for (let i = 0; i < novas.length; i += 500) await chk(db.from("transacoes_conta").insert(novas.slice(i, i + 500)));
+  for (let i = 0; i < atualiza.length; i += 500) {
+    await chk(db.from("transacoes_conta").upsert(atualiza.slice(i, i + 500), { onConflict: "pluggy_tx_id" }));
+  }
+  resumo.transacoes_conta = (resumo.transacoes_conta ?? 0) + novas.length;
+}
+
+async function syncContaCorrente(db: SupabaseClient, contaId: number, txs: Json[], resumo: Json) {
+  await guardarTransacoesConta(db, contaId, txs, resumo);
   if (RECEB_MODO === "off") return;
   for (const tx of txs) {
     if (tx.type !== "CREDIT") continue;
@@ -380,6 +403,8 @@ Deno.serve(async (req: Request) => {
       }
     } else {
       await sincronizar(db, pg, itens, resumo);
+      const cl = await db.rpc("classificar_transacoes_conta");
+      if (cl.error) resumo.avisos.push(`Classificar gastos da conta: ${cl.error.message}`); else resumo.conta = cl.data;
       resumo.rotina = (await db.rpc("rotina_diaria")).data;
     }
     if (resumo.avisos.length) status = "parcial";
