@@ -43,3 +43,8 @@ create policy app_tudo on public.investimentos for all to authenticated
   using (privado.app_autorizado()) with check (privado.app_autorizado());
 
 alter table public.contas_conectadas add column if not exists subtipo text;  -- CHECKING_ACCOUNT, SAVINGS_ACCOUNT...
+
+-- entradas criadas pela aba Salário usam origem 'salario'
+alter table public.recebimentos drop constraint if exists recebimentos_origem_check;
+alter table public.recebimentos add constraint recebimentos_origem_check
+  check (origem::text = any (array['manual','pluggy','salario']::text[]));
