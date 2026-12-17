@@ -489,3 +489,17 @@ i.deb, .leg i.deb { background: var(--c-deb); }
 .gastos-lista .acoes-mini .acao { font-size: 12px; padding: 4px 8px; }
 .nao-gasto { margin-top: 10px; font-size: 13px; }
 .nao-gasto .acao { font-size: 12px; padding: 4px 8px; margin-top: 4px; }
+/* v19: contas por salário */
+.ciclo { border-top: 1px solid var(--linha); padding: 10px 0 6px; }
+.ciclo:first-of-type { border-top: 0; padding-top: 2px; }
+.ciclo > summary { list-style: none; cursor: pointer; }
+.ciclo > summary::-webkit-details-marker { display: none; }
+.ciclo-top { display: flex; align-items: baseline; gap: 8px; }
+.ciclo-tit { flex: 1; font-weight: 700; font-size: 15px; }
+.ciclo-top b { font-size: 17px; font-weight: 800; }
+.ciclo-sub { font-size: 12.5px; color: var(--sub); margin-top: 2px; }
+.ciclo .barra { height: 7px; margin: 8px 0 6px; }
+.ciclo-res { display: flex; justify-content: space-between; font-size: 13.5px; }
+.ciclo[open] > summary { margin-bottom: 6px; }
+.ciclo-lista .item { padding: 8px 0; }
+.ciclo.agora .ciclo-top b { color: var(--txt); }

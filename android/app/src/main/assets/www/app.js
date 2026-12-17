@@ -719,6 +719,7 @@ function rPainel(el) {
           : `Conta no negativo até ${dataBR(cx.prox.data_prevista).slice(0, 5)}: o cheque especial cobra juros por dia. Evite gastos no débito até lá.`}</span></div>` : ""}
       </div>`;
     }
+    html += cardCiclos(3);
     const itens = aPagar(7);
     html += `<div class="card">${cab("calendario", "A pagar · próximos 7 dias", itens.length ? `<b class="num cab-v">${brl(soma(itens, (i) => i.valor))}</b>` : "")}
       ${listaPagar(itens)}</div>`;
@@ -2031,6 +2032,11 @@ function derivadosChat() {
         return { salvo: sd.salvo, salario_fixo: c.base, certificacao: c.cert, horas_plantao: num(sd.dados.plantao_horas), plantao: c.plantao, hora_extra: c.he,
           outros_recebimentos: c.extras, descontos: c.desc, bruto: c.bruto, liquido: c.liquido, valor_hora_plantao: cent(c.valorPlantao),
           entradas_mes: sm.entradas, saidas_mes: sm.saidas, resultado_mes: sm.resultado, situacao: sm.rotulo }; })(),
+      contas_por_salario: (() => { const { agora, ciclos } = ciclosSalario(3);
+        return { antes_do_proximo_salario: { ate: agora.ate, contas: agora.total, saldo_em_conta: agora.saldo, sobra: agora.sobra },
+          ciclos: ciclos.map((c) => ({ salario_data: c.sal.data, salario: c.sal.valor, estimado: c.sal.estimado, paga_contas_de: c.de, ate: c.ate,
+            total_contas: c.total, por_mes: Object.fromEntries(c.porMes), sobra: c.sobra, acumulado: c.acumulado,
+            contas: c.contas.map((e) => `${e.venc} ${e.desc}: ${e.valor}`).slice(0, 30) })) }; })(),
       gastos_do_mes: (() => { const r = ritmo(hc), g = gastosDoMes(hc), o = orcamentos(hc);
         return { ate_hoje: r.ate, mesmo_periodo_mes_anterior: r.antAte, mes_anterior_total: r.antTotal, previsao_fechamento: r.proj,
           no_cartao: g.cartao, debito_pix_boletos: g.conta, por_categoria: g.porCat,
@@ -2297,6 +2303,80 @@ document.addEventListener("change", (ev) => {
   sb.atualizar("transacoes_conta", `id=eq.${s.dataset.gcatsel}`, { categoria_manual: s.value }).then(() => { toast(`Categoria: ${s.value}`); carregar().then(() => verGastos(E.gastosCat || "")); }).catch((e) => toast(e.message));
 });
 
+/* ------------------------------------------------------------------ ciclo do salário: cada salário paga as contas até o próximo */
+/** Datas e valores dos salários: entradas "Salário" lançadas e, nos meses sem lançamento, o salário calculado/programado. */
+function salariosDatas() {
+  return memo("salDatas", () => {
+    const hc = hojeComp(), out = [];
+    for (let k = -2; k <= 7; k++) {
+      const comp = addMeses(hc + "-01", k).slice(0, 7), rec = recSalario(comp);
+      if (rec) { out.push({ comp, data: rec.data_efetiva || rec.data_prevista, valor: valorRec(rec), recebido: rec.status === "recebido", estimado: false }); continue; }
+      if (k < 1) continue; // mês passado/atual sem salário lançado: não inventa
+      const sd = salarioDo(comp);
+      out.push({ comp, data: sd.dados.data_pagamento, valor: calcSalario(sd.dados).liquido, recebido: false, estimado: true });
+    }
+    return out.filter((s) => s.data).sort((a, b) => a.data.localeCompare(b.data));
+  });
+}
+/** Agrupa as contas (dívidas pendentes, contas fixas estimadas, faturas) por janela entre salários. */
+function ciclosSalario(n = 3) {
+  return memo(`ciclos:${n}`, () => {
+    const hoje = hojeISO(), sal = salariosDatas().filter((s) => s.data >= hoje && !s.recebido);
+    const contas = eventosCaixa().filter((e) => e.valor < 0).map((e) => ({ ...e, venc: e.venc || e.data, valor: -e.valor }));
+    const janela = (de, ate) => contas.filter((e) => e.data >= de && e.data <= ate).sort((a, b) => a.data.localeCompare(b.data) || b.valor - a.valor);
+    const porMes = (l) => { const m = new Map(); for (const e of l) { const c = e.data.slice(0, 7); m.set(c, cent((m.get(c) || 0) + e.valor)); } return [...m.entries()]; };
+    const saldo = saldoConta();
+    // antes do próximo salário: o que vence até a véspera sai do saldo em conta
+    const prox = sal[0];
+    const agoraAte = prox ? addDias(prox.data, -1) : fimDoMes(hoje);
+    const lAgora = janela(hoje, agoraAte), tAgora = cent(soma(lAgora, (e) => e.valor));
+    const agora = { de: hoje, ate: agoraAte, contas: lAgora, total: tAgora, porMes: porMes(lAgora), saldo, sobra: saldo == null ? null : cent(saldo - tAgora) };
+    let acum = agora.sobra ?? 0;
+    const ciclos = sal.slice(0, n).map((s, i) => {
+      const prox2 = sal[i + 1], ate = prox2 ? addDias(prox2.data, -1) : addDias(s.data, 30);
+      const l = janela(s.data, ate), total = cent(soma(l, (e) => e.valor)), sobra = cent(s.valor - total);
+      acum = cent(acum + sobra);
+      return { sal: s, de: s.data, ate, fimEstimado: !prox2, contas: l, total, porMes: porMes(l), sobra, acumulado: acum,
+        estimadas: cent(soma(l.filter((e) => e.est), (e) => e.valor)) };
+    });
+    return { agora, ciclos };
+  });
+}
+const ddmm = (iso) => dataBR(iso).slice(0, 5);
+function listaContasCiclo(l) {
+  return `<ul class="lista ciclo-lista">${l.map((e) => `<li class="item"><div class="meio"><div class="tit">${esc(e.desc)}</div>
+    <div class="det">${e.venc < hojeISO() ? `<span class="crit">venceu ${ddmm(e.venc)}</span>` : `vence ${ddmm(e.venc)}`}${e.est ? " · estimada" : ""}</div></div>
+    <div class="dir"><div class="v num">${brl(e.valor)}</div></div></li>`).join("")}</ul>`;
+}
+function blocoCiclo(c, aberto = false) {
+  const s = c.sal, meses = c.porMes.map(([m, v]) => `<div class="kv"><span>${maiusc(mesNome(m))}${m === hojeComp() ? " (o que falta)" : ""}</span><b class="num">${brl(v)}</b></div>`).join("");
+  return `<details class="ciclo" ${aberto ? "open" : ""}><summary>
+      <div class="ciclo-top"><span class="ciclo-tit">Salário de ${ddmm(s.data)}${s.estimado ? ` <span class="pill previsto">estimado</span>` : ""}</span>
+        <b class="num pos">${brl(s.valor)}</b></div>
+      <div class="ciclo-sub">paga as contas de ${ddmm(c.de)} a ${ddmm(c.ate)}${c.fimEstimado ? "*" : ""} · ${c.contas.length} ${c.contas.length === 1 ? "conta" : "contas"}</div>
+      ${barra(s.valor > 0 ? c.total / s.valor : 1, LIMIAR_ATENCAO)}
+      <div class="ciclo-res"><span>Contas ${brl(c.total)}</span><b class="num ${c.sobra < 0 ? "crit" : "pos"}">${c.sobra < 0 ? "Falta" : "Sobra"} ${brl(Math.abs(c.sobra))}</b></div>
+    </summary>
+    ${meses}
+    ${c.estimadas ? `<p class="mini">Inclui ${brl(c.estimadas)} estimados (contas fixas ainda não lançadas e faturas previstas).</p>` : ""}
+    ${listaContasCiclo(c.contas)}
+    <div class="kv"><span>Acumulado depois deste salário</span><b class="num ${c.acumulado < 0 ? "crit" : ""}">${brl(c.acumulado)}</b></div>
+  </details>`;
+}
+function cardCiclos(n = 3) {
+  const { agora: a, ciclos } = ciclosSalario(n);
+  if (!ciclos.length && !a.contas.length) return "";
+  return `<div class="card">${cab("calendario", "Contas por salário", `<span class="mini">cada salário paga até o próximo</span>`)}
+    <details class="ciclo agora" ${a.sobra != null && a.sobra < 0 ? "open" : ""}><summary>
+      <div class="ciclo-top"><span class="ciclo-tit">Até ${ddmm(a.ate)} (antes do salário)</span><b class="num">${brl(a.total)}</b></div>
+      <div class="ciclo-sub">${a.contas.length ? `${a.contas.length} ${a.contas.length === 1 ? "conta vence" : "contas vencem"} ou estão atrasadas` : "nada vence até lá"}${a.saldo != null ? ` · saldo em conta ${brl(a.saldo)}` : ""}</div>
+      ${a.sobra != null && a.total > 0 ? `<div class="ciclo-res"><span>Pago com o saldo de hoje</span><b class="num ${a.sobra < 0 ? "crit" : "pos"}">${a.sobra < 0 ? "Falta" : "Sobra"} ${brl(Math.abs(a.sobra))}</b></div>` : ""}
+    </summary>${a.contas.length ? listaContasCiclo(a.contas) : ""}</details>
+    ${ciclos.map((c, i) => blocoCiclo(c, i === 0)).join("")}
+    ${ciclos.some((c) => c.fimEstimado) ? `<p class="mini">* fim estimado em 30 dias: lance ou programe o salário seguinte (aba Salário).</p>` : ""}
+  </div>`;
+}
+
 /* ------------------------------------------------------------------ aba Salário */
 const SAL_PADRAO = { base: 10500, cert_pct: 5, plantao_horas: 94, he_horas: 0, he_pct: 50, extras: [], descontos: [] };
 const HORAS_MES = 160;
@@ -2415,6 +2495,7 @@ function rSalario(el) {
       <p class="mini">O líquido vira a entrada "Salário" de ${nm}, usada no Início, no Plano e nos alertas.</p>
     </div>
 
+    <div class="card" id="sl-ciclo"></div>
     <div class="card" id="sl-saude"></div>
     <div class="card" id="sl-meses"></div>`;
   atualizarSalario();
@@ -2440,6 +2521,12 @@ function atualizarSalario() {
   set("#sl-f-he", `(${brl(c.base)} ÷ 160) × ${String(1 + num(d.he_pct) / 100).replace(".", ",")} × ${String(num(d.he_horas)).replace(".", ",")} h`);
   set("#sl-comp", legenda([["div", `Fixo ${brl(c.base + c.cert)}`], ["fat", `Plantão ${brl(c.plantao)}`], ...(c.he ? [["sobra", `Hora extra ${brl(c.he)}`]] : []),
     ...(c.extras ? [["sobra", `Outros ${brl(c.extras)}`]] : [])]));
+
+  // contas que este salário paga (até o próximo salário)
+  const cic = ciclosSalario(8).ciclos.find((x) => x.sal.comp === E.comp);
+  set("#sl-ciclo", cic ? `${cab("calendario", `O que o salário de ${ddmm(cic.sal.data)} paga`)}
+    <p class="mini">Contas que vencem de ${ddmm(cic.de)} até a véspera do próximo salário (${ddmm(addDias(cic.ate, 1))})${f.salvo ? "" : ". Salve o salário para usar o valor desta tela"}.</p>
+    ${blocoCiclo(cic, true)}` : `<p class="mini">${E.comp < hojeComp() ? "Mês passado." : recSalario(E.comp)?.status === "recebido" ? "Salário já recebido: as contas até o próximo saem do saldo em conta (veja no Início)." : "Salve o salário deste mês para ver quais contas ele paga."}</p>`);
 
   // saúde do mês: entradas x saídas
   const s = saudeMes(E.comp, c.liquido), nm = mesNome(E.comp), base = Math.max(s.entradas, s.saidas);
