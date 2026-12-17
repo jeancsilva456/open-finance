@@ -17,7 +17,9 @@
 html, body { margin: 0; background: var(--bg); color: var(--txt);
   font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 [hidden] { display: none !important; }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
+input, select, textarea { color: var(--txt); caret-color: var(--pri); }
+input::placeholder, textarea::placeholder { color: var(--sub); opacity: 1; }
 .num { font-variant-numeric: tabular-nums; }
 
 /* Login */
@@ -409,7 +411,7 @@ i.ess, .q.ess { background: var(--c-ess); } i.est, .q.est { background: var(--c-
 .chips-chat button { border: 1px solid var(--linha); background: var(--card); color: var(--txt); border-radius: 14px; padding: 10px 12px; font-size: 14px; text-align: left; }
 .chat-form { display: flex; gap: 8px; align-items: flex-end; padding: 10px; padding-bottom: max(10px, env(safe-area-inset-bottom));
   background: var(--card); border-top: 1px solid var(--linha); }
-.chat-form textarea { font: inherit; font-size: 15px; flex: 1; resize: none; margin: 0; min-height: 44px; max-height: 120px; border-radius: 22px; padding: 11px 16px; font-size: 15px; }
+.chat-form textarea { font: inherit; font-size: 15px; color: var(--txt); background: var(--bg); flex: 1; resize: none; margin: 0; min-height: 44px; max-height: 120px; border-radius: 22px; padding: 11px 16px; font-size: 15px; }
 .chat-form .enviar { width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--pri); color: var(--pri-txt); display: grid; place-items: center; flex: 0 0 auto; }
 .chat-form .enviar .ic { width: 22px; height: 22px; }
 body.com-chat { overflow: hidden; }
