@@ -89,6 +89,7 @@ class Pluggy {
   item = (id: string) => this.req("GET", `/items/${id}`);
   atualizar = (id: string) => this.req("PATCH", `/items/${id}`, undefined, {});
   contas = async (item: string) => (await this.req("GET", "/accounts", { itemId: item })).results ?? [];
+  investimentos = async (item: string) => (await this.req("GET", "/investments", { itemId: item, pageSize: 500 })).results ?? [];
   faturas = async (conta: string) => (await this.req("GET", "/bills", { accountId: conta })).results ?? [];
   // GET /v2/transactions: paginação por cursor; "next" é a query pronta da próxima página (ou null)
   async transacoes(conta: string, de: string, ate: string): Promise<Json[]> {
@@ -128,7 +129,7 @@ async function sincronizar(db: SupabaseClient, pg: Pluggy, itens: string[], resu
         const cd = acc.creditData ?? {};
         const row: Json = {
           pluggy_account_id: acc.id, pluggy_item_id: itemId, instituicao: acc.marketingName ?? instituicao,
-          nome: acc.name, tipo: cartao ? "CREDIT_CARD" : "CHECKING", saldo: cartao ? null : D(acc.balance),
+          nome: acc.name, tipo: cartao ? "CREDIT_CARD" : "CHECKING", saldo: cartao ? null : D(acc.balance), subtipo: acc.subtype ?? null,
           ultima_sincronizacao: agoraSP(),
         };
         if (cartao) { // só grava limites informados (não apaga ajuste manual)
@@ -147,7 +148,34 @@ async function sincronizar(db: SupabaseClient, pg: Pluggy, itens: string[], resu
         resumo.avisos.push(`Conta ${acc.name ?? acc.id}: ${e.message}`);
       }
     }
+    await syncInvestimentos(db, pg, itemId, instituicao, resumo);
   }
+}
+
+/** Investimentos do item (CDB, caixinhas, fundos, Tesouro, ações...) para a aba Guardado. */
+async function syncInvestimentos(db: SupabaseClient, pg: Pluggy, itemId: string, instituicao: string, resumo: Json) {
+  let lista: Json[];
+  try { lista = await pg.investimentos(itemId); } catch (e: any) {
+    resumo.avisos.push(`Investimentos ${instituicao}: ${e.message}`); return;
+  }
+  const agora = new Date().toISOString();
+  const linhas = lista.map((v: Json) => ({
+    pluggy_investment_id: v.id, pluggy_item_id: itemId,
+    nome: String(v.name ?? v.code ?? "Investimento").trim(),
+    instituicao: v.institution?.name ?? v.issuer ?? instituicao,
+    tipo: v.type ?? null, subtipo: v.subtype ?? null,
+    saldo: D(v.balance ?? v.amount ?? 0),
+    valor_aplicado: v.amountOriginal != null ? D(v.amountOriginal) : null,
+    rendimento: v.amountProfit != null ? D(v.amountProfit) : null,
+    taxa: v.rate != null ? `${v.rate}${v.rateType ? " " + v.rateType : ""}` : (v.annualRate != null ? `${v.annualRate}% a.a.` : null),
+    vencimento: v.dueDate ? String(v.dueDate).slice(0, 10) : null,
+    ativo: v.status !== "TOTAL_WITHDRAWAL" && D(v.balance ?? v.amount ?? 0) > 0,
+    atualizado_em: agora,
+  }));
+  if (linhas.length) await chk(db.from("investimentos").upsert(linhas, { onConflict: "pluggy_investment_id" }));
+  // o que sumiu do banco foi resgatado
+  await chk(db.from("investimentos").update({ ativo: false }).eq("pluggy_item_id", itemId).eq("manual", false).lt("atualizado_em", agora));
+  resumo.investimentos = (resumo.investimentos ?? 0) + linhas.length;
 }
 
 async function syncCartao(db: SupabaseClient, pg: Pluggy, conta: Json, acc: Json, txs: Json[], hoje: string,

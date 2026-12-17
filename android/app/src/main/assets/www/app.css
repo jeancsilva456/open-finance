@@ -413,3 +413,28 @@ i.ess, .q.ess { background: var(--c-ess); } i.est, .q.est { background: var(--c-
 .chat-form .enviar { width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--pri); color: var(--pri-txt); display: grid; place-items: center; flex: 0 0 auto; }
 .chat-form .enviar .ic { width: 22px; height: 22px; }
 body.com-chat { overflow: hidden; }
+
+/* v15: abas Salário e Guardado, botão flutuante de lançar */
+.abas a { font-size: 10.5px; min-width: 0; }
+.abas a .ic { width: 23px; height: 23px; }
+.fab { position: fixed; right: 16px; bottom: calc(76px + env(safe-area-inset-bottom)); z-index: 7; width: 54px; height: 54px; border-radius: 18px;
+  background: var(--pri); display: grid; place-items: center; box-shadow: 0 6px 16px rgba(15, 118, 110, .35); }
+.fab .ic { width: 26px; height: 26px; stroke: var(--pri-txt); stroke-width: 2.4; }
+.fab[hidden] { display: none; }
+#conteudo { padding-bottom: 150px; }
+i.res, .leg i.res { background: var(--c-sobra); } i.inv, .leg i.inv { background: var(--c-div); } i.obj, .leg i.obj { background: var(--c-fat); }
+.sl-linha { display: grid; grid-template-columns: 1fr 110px 40px; gap: 8px; align-items: center; margin-bottom: 8px; }
+.sl-linha input { margin-top: 0; padding: 10px 12px; }
+.sl-linha .icone { width: 40px; height: 40px; border: 0; background: transparent; color: var(--sub); display: grid; place-items: center; }
+.sl-linha .icone .ic { width: 20px; height: 20px; }
+details.card > summary { list-style: none; cursor: pointer; margin-bottom: 0; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card[open] > summary { margin-bottom: 8px; }
+.card .acao + .acao { margin-left: 8px; }
+.card > .acao { margin-top: 8px; }
+.hero .rotulo .pill { margin-left: 6px; vertical-align: 1px; }
+.grupo-inst + .grupo-inst { margin-top: 14px; }
+.gi-cab { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 14px; margin-bottom: 4px; }
+.gi-cab > span:not(.avatar) { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grupo-inst .item { cursor: pointer; }
+.tag-of { color: var(--pri); font-weight: 600; } .tag-manual, .tag-conta { color: var(--sub); }

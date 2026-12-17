@@ -234,15 +234,18 @@ async function carregarHistorico(c) {
 }
 
 async function carregarTodas() {
-  const [dividas, faturas, parc, receb, plan] = await Promise.all([
+  const opc = (p) => p.catch((e) => { if (e.message === "401") throw e; return []; });
+  const [dividas, faturas, parc, receb, plan, sal, inv] = await Promise.all([
     sb.get("dividas_compromissos", "order=data_vencimento.asc"),
     sb.get("faturas_cartao", "select=*,contas_conectadas(nome,instituicao)&order=data_vencimento.asc"),
     sb.get("transacoes_cartao", "select=id,estabelecimento,valor,parcela_atual,total_parcelas,data_compra,categoria," +
       "fatura_id,faturas_cartao!inner(conta_id,competencia)&total_parcelas=gt.1&limit=5000"),
     sb.get("recebimentos", "order=competencia.asc"),
     sb.get("planejamento", "select=chave,valor").catch((e) => { if (e.message === "401") throw e; return null; }),
+    opc(sb.get("salario_mes", "order=competencia.asc")),
+    opc(sb.get("investimentos", "order=saldo.desc")),
   ]);
-  E.todas = { dividas, faturas, parc, receb };
+  E.todas = { dividas, faturas, parc, receb, sal, inv };
   E.planLocal = !plan;
   E.plan = plan ? Object.fromEntries(plan.map((r) => [r.chave, r.valor])) : (store.get("plano", {}) || {});
   E.txFatura = {};
@@ -369,8 +372,10 @@ function reserva() {
   // custo do mês atual quando os gastos dele estão carregados (mês aberto entre o atual e +3); senão, o do mês aberto
   const hc = hojeComp(), custo = divisaoRenda(E.comp >= hc && E.comp <= addMeses(hc + "-01", 3).slice(0, 7) ? hc : E.comp).ess;
   const meta = num(p.meta) > 0 ? num(p.meta) : cent(custo * meses);
-  const atual = num(p.atual);
-  return { meses, custo, meta, atual, investido: num(p.investido), informada: p.atual != null, metaPropria: num(p.meta) > 0,
+  const g = guardado(), temG = g.itens.length > 0;
+  const atual = temG ? g.porFin.reserva : num(p.atual);
+  return { meses, custo, meta, atual, investido: temG ? cent(g.porFin.investimento + g.porFin.objetivo) : num(p.investido), informada: temG || p.atual != null,
+    daAba: temG, metaPropria: num(p.meta) > 0,
     atualizado: p.atualizado || null, falta: cent(Math.max(0, meta - atual)), fr: meta ? Math.min(1, atual / meta) : 0,
     cobertura: custo ? atual / custo : null };
 }
@@ -647,7 +652,8 @@ function render() {
   E.cache = {};
   $("#mes-titulo").textContent = compTitulo(E.comp);
   const tela = $(`section[data-aba="${E.aba}"]`);
-  ({ painel: rPainel, cartoes: rCartoes, contas: rContas, lancar: rLancar, plano: rPlano })[E.aba](tela);
+  ({ painel: rPainel, cartoes: rCartoes, contas: rContas, lancar: rLancar, plano: rPlano, salario: rSalario, guardado: rGuardado })[E.aba](tela);
+  $(".fab").hidden = E.aba === "lancar";
   const chipSel = tela.querySelector("#chips-faturas .ativo");
   if (chipSel) chipSel.scrollIntoView({ block: "nearest", inline: "center" });
   const n = aPagar(DIAS_VENC).length;
@@ -672,7 +678,7 @@ function rPainel(el) {
   const ehAtual = E.comp === hojeComp(), m = mesResumo(E.comp), nm = mesNome(E.comp);
   const compr = m.entradas > 0 ? m.saidas / m.entradas : null;
   let aviso = "";
-  if (m.entradas <= 0 && m.saidas > 0) aviso = `<div class="aviso alerta">${ic("dica")}<span>Nenhuma entrada lançada em ${nm}. <a href="#lancar" data-lanc-receb>Lançar recebimento</a></span></div>`;
+  if (m.entradas <= 0 && m.saidas > 0) aviso = `<div class="aviso alerta">${ic("dica")}<span>Nenhuma entrada lançada em ${nm}. <a href="#salario">Calcular o salário</a> ou <a href="#lancar" data-lanc-receb>lançar recebimento</a></span></div>`;
   else if (m.resultado < 0) aviso = `<div class="aviso crit">${ic("alerta")}<span><b>Faltam ${brl(-m.resultado)}</b> para fechar ${nm}. Veja no Plano onde cortar.</span></div>`;
   else if (compr >= LIMIAR_ATENCAO) aviso = `<div class="aviso alerta">${ic("alerta")}<span><b>${pct(compr)} da renda comprometida.</b> Evite novas compras parceladas.</span></div>`;
   const base = Math.max(m.entradas, m.saidas);
@@ -1158,16 +1164,18 @@ async function salvarPonte(mudar, msg = "Plano recalculado") {
 function editarReserva() {
   const r = reserva(), v = (x) => (x ? String(num(x).toFixed(2)).replace(".", ",") : "");
   abrirFolha(`<h3>Reserva de emergência</h3><p class="sub">Dinheiro separado para imprevistos, com resgate imediato.</p>
-    <label>Quanto você tem guardado hoje (R$)<input id="r-atual" inputmode="decimal" value="${v(r.atual)}" placeholder="0,00"></label>
+    ${r.daAba ? `<p class="mini">Guardado hoje: <b>${brl(r.atual)}</b> (soma da aba Guardado).</p>` : `<label>Quanto você tem guardado hoje (R$)<input id="r-atual" inputmode="decimal" value="${v(r.atual)}" placeholder="0,00"></label>`}
     <label>Meta em meses de custo essencial<select id="r-meses">${[3, 6, 9, 12].map((n) => `<option ${n === r.meses ? "selected" : ""}>${n}</option>`).join("")}</select></label>
     <label>Ou uma meta própria em R$ (opcional)<input id="r-meta" inputmode="decimal" value="${r.metaPropria ? v(r.meta) : ""}" placeholder="deixe vazio para usar os meses"></label>
-    <label>Investido no longo prazo (opcional)<input id="r-inv" inputmode="decimal" value="${v(r.investido)}" placeholder="0,00"></label>
+    ${r.daAba ? "" : `<label>Investido no longo prazo (opcional)<input id="r-inv" inputmode="decimal" value="${v(r.investido)}" placeholder="0,00"></label>`}
     <button class="btn primario" id="f-ok">Salvar</button><button class="btn" data-fechar>Cancelar</button>`);
   $("#f-ok").onclick = () => {
     let dados;
     try {
       const lv = (id) => ($(id).value.trim() ? parseValor($(id).value) : null);
-      dados = { atual: lv("#r-atual") ?? 0, meses: +$("#r-meses").value, meta: lv("#r-meta"), investido: lv("#r-inv"), atualizado: hojeISO() };
+      const ant = E.plan?.reserva || {};
+      dados = { atual: $("#r-atual") ? lv("#r-atual") ?? 0 : ant.atual ?? null, meses: +$("#r-meses").value, meta: lv("#r-meta"),
+        investido: $("#r-inv") ? lv("#r-inv") : ant.investido ?? null, atualizado: hojeISO() };
     } catch { return toast("Valor inválido"); }
     executar(() => salvarPlano("reserva", dados), "Reserva atualizada");
   };
@@ -2012,6 +2020,13 @@ function derivadosChat() {
         operacoes: p.ops.slice(0, 8).map((o) => `${o.desc} ${o.valor} no ${nomeCartao(o.cartao)} em ${o.pagarEm} (fatura ${o.fatura})`) },
       trocar_vencimentos: cd && { dia_do_salario: cd.dia, menor_saldo_atual: cd.sem.saldo, menor_saldo_trocando: cd.com.saldo, contas: cd.contas.slice(0, 6) },
       sugestoes_do_app: sugestoes().map((x) => x.titulo),
+      salario_do_mes: (() => { const sd = salarioDo(hc), c = calcSalario(sd.dados), sm = saudeMes(hc, c.liquido);
+        return { salvo: sd.salvo, salario_fixo: c.base, certificacao: c.cert, horas_plantao: num(sd.dados.plantao_horas), plantao: c.plantao, hora_extra: c.he,
+          outros_recebimentos: c.extras, descontos: c.desc, bruto: c.bruto, liquido: c.liquido, valor_hora_plantao: cent(c.valorPlantao),
+          entradas_mes: sm.entradas, saidas_mes: sm.saidas, resultado_mes: sm.resultado, situacao: sm.rotulo }; })(),
+      guardado_investido: (() => { const g = guardado();
+        return { total: g.total, reserva: g.porFin.reserva, investimentos: g.porFin.investimento, objetivos: g.porFin.objetivo,
+          itens: g.itens.slice(0, 12).map((i) => `${i.nome} (${i.instituicao || ""}, ${rotuloTipo(i)}${i.taxa ? ", " + i.taxa : ""}): ${i.saldo} · ${i.finalidade}`) }; })(),
     };
   } catch (e) { return { erro: String(e.message || e) }; }
 }
@@ -2104,9 +2119,341 @@ async function executarAcaoChat(i, k) {
   salvarChat(); renderChat();
 }
 
+/* ------------------------------------------------------------------ aba Salário */
+const SAL_PADRAO = { base: 10500, cert_pct: 5, plantao_horas: 94, he_horas: 0, he_pct: 50, extras: [], descontos: [] };
+const HORAS_MES = 160;
+
+/** Cálculo do salário do mês. Plantão (sobreaviso) = ((salário ÷ 160) ÷ 3) × horas. Hora extra = (salário ÷ 160) × (1 + adicional) × horas. */
+function calcSalario(s) {
+  const base = num(s.base), hora = base / HORAS_MES;
+  const cert = cent(base * num(s.cert_pct) / 100);
+  const plantao = cent(hora / 3 * num(s.plantao_horas));
+  const he = cent(hora * (1 + num(s.he_pct) / 100) * num(s.he_horas));
+  const extras = cent(soma(s.extras || [], (e) => e.valor)), desc = cent(soma(s.descontos || [], (d) => d.valor));
+  const bruto = cent(base + cert + plantao + he + extras);
+  return { base, hora, valorPlantao: hora / 3, cert, plantao, he, extras, desc, bruto, liquido: cent(bruto - desc) };
+}
+/** Média de horas de plantão dos meses salvos (ou 94 h). */
+function mediaPlantao() {
+  const hs = (E.todas?.sal || []).map((s) => num(s.plantao_horas)).filter((h) => h > 0);
+  return hs.length ? Math.round(soma(hs) / hs.length) : SAL_PADRAO.plantao_horas;
+}
+const valorRec = (r) => (r ? (num(r.valor_recebido) !== 0 ? num(r.valor_recebido) : num(r.valor_previsto)) : 0);
+/** Entrada "Salário" ligada a uma competência (pelo vínculo salvo ou pelo nome). */
+function recSalario(comp) {
+  const R = E.todas?.receb || [], s = (E.todas?.sal || []).find((x) => x.competencia === comp);
+  return (s?.recebimento_id && R.find((r) => r.id === s.recebimento_id))
+    || R.find((r) => r.competencia === comp && (/sal[aá]rio/i.test(r.descricao || "") || /sal[aá]rio/i.test(r.categoria || ""))) || null;
+}
+/** Dados do salário da competência: o salvo ou um modelo a partir do último mês salvo (variáveis zeradas, plantão pela média). */
+function salarioDo(comp) {
+  const S = E.todas?.sal || [], salvo = S.find((s) => s.competencia === comp);
+  const rec = recSalario(comp);
+  if (salvo) return { salvo: true, dados: { ...SAL_PADRAO, ...salvo, extras: salvo.extras || [], descontos: salvo.descontos || [],
+    data_pagamento: salvo.data_pagamento || rec?.data_prevista || "" } };
+  const ant = [...S].filter((s) => s.competencia < comp).sort((a, b) => b.competencia.localeCompare(a.competencia))[0];
+  const diaPag = (rec?.data_prevista || ant?.data_pagamento || (E.todas?.receb || []).filter((r) => /sal[aá]rio/i.test(r.descricao || "")).map((r) => r.data_prevista).filter(Boolean).sort().at(-1) || "")
+    .slice(8, 10) || "05";
+  return { salvo: false, anterior: ant || null, dados: { ...SAL_PADRAO, base: num(ant?.base) || SAL_PADRAO.base, cert_pct: ant ? num(ant.cert_pct) : SAL_PADRAO.cert_pct,
+    he_pct: ant ? num(ant.he_pct) : SAL_PADRAO.he_pct, plantao_horas: mediaPlantao(), extras: [], descontos: [],
+    data_pagamento: rec?.data_prevista || diaNoMes(comp, diaPag) } };
+}
+/** Entradas x saídas do mês trocando a entrada "Salário" pelo líquido calculado. */
+function saudeMes(comp, liquido) {
+  const m = mesResumo(comp), rec = recSalario(comp);
+  const outras = cent(m.entradas - valorRec(rec));
+  const entradas = cent(outras + liquido), saidas = m.saidas, resultado = cent(entradas - saidas);
+  const fr = entradas > 0 ? saidas / entradas : null;
+  const st = fr == null ? ["Sem entrada", "crit"] : fr > 1 ? ["Déficit", "crit"] : fr >= LIMIAR_ATENCAO ? ["Apertado", "alerta"]
+    : fr >= 0.7 ? ["Atenção", "alerta"] : ["Saudável", "pos"];
+  return { comp, m, rec, outras, liquido, entradas, saidas, resultado, fr, rotulo: st[0], cls: st[1] };
+}
+function formSalario() {
+  if (!E.salForm || E.salForm.comp !== E.comp) {
+    const s = salarioDo(E.comp);
+    E.salForm = { comp: E.comp, salvo: s.salvo, anterior: s.anterior, dados: JSON.parse(JSON.stringify(s.dados)) };
+  }
+  return E.salForm;
+}
+const vIn = (v) => (v === "" || v == null ? "" : String(cent(v)).replace(".", ","));
+const lerNum = (t) => { const s = String(t || "").trim(); if (!s) return 0; try { return parseValor(s); } catch { return NaN; } };
+
+function linhasVar(lista, chave) {
+  return lista.map((x, i) => `<div class="sl-linha"><input data-sllista="${chave}" data-i="${i}" data-campo="descricao" value="${esc(x.descricao || "")}" placeholder="${chave === "extras" ? "Ex.: PLR, reembolso" : "Ex.: INSS, IR, plano"}">
+    <input data-sllista="${chave}" data-i="${i}" data-campo="valor" inputmode="decimal" value="${vIn(x.valor)}" placeholder="0,00">
+    <button class="icone" data-slrem="${chave}:${i}" aria-label="Remover">${ic("lixo")}</button></div>`).join("");
+}
+
+function rSalario(el) {
+  const f = formSalario(), d = f.dados, c = calcSalario(d), nm = mesNome(E.comp), media = mediaPlantao();
+  el.innerHTML = `
+    <div class="card hero">
+      <div class="rotulo">Salário de ${nm} ${f.salvo ? "" : "<span class=\"pill previsto\">prévia</span>"}</div>
+      <div class="valor num pos" id="sl-liq">${brl(c.liquido)}</div>
+      <div class="sub2" id="sl-bruto">bruto ${brl(c.bruto)} · descontos ${brl(c.desc)}</div>
+      <div id="sl-comp"></div>
+    </div>
+
+    <div class="card">${cab("carteira", "Fixo")}
+      <div class="linha2"><label>Salário (R$)<input id="sl-base" inputmode="decimal" value="${vIn(d.base)}"></label>
+        <label>Certificação (%)<input id="sl-cert" inputmode="decimal" value="${vIn(d.cert_pct)}"></label></div>
+      <div class="kv"><span>Bônus de certificação</span><b class="num" id="sl-v-cert">${brl(c.cert)}</b></div>
+    </div>
+
+    <div class="card">${cab("relogio", "Sobreaviso / plantão")}
+      <label>Horas de plantão no mês<input id="sl-plantao" inputmode="decimal" value="${vIn(d.plantao_horas)}"></label>
+      <div class="chips-meta"><button data-slhoras="0">Sem plantão</button><button data-slhoras="${media}">Média ${media} h</button></div>
+      <div class="kv"><span id="sl-f-plantao">((${brl(c.base)} ÷ 160) ÷ 3) × ${num(d.plantao_horas)} h</span><b class="num" id="sl-v-plantao">${brl(c.plantao)}</b></div>
+    </div>
+
+    <details class="card" ${num(d.he_horas) ? "open" : ""}><summary class="card-cab"><span class="card-ic">${ic("invest")}</span><h2>Hora extra</h2><b class="num cab-v" id="sl-v-he2">${c.he ? brl(c.he) : "opcional"}</b></summary>
+      <div class="linha2"><label>Horas extras<input id="sl-he" inputmode="decimal" value="${vIn(d.he_horas) || ""}" placeholder="0"></label>
+        <label>Adicional (%)<input id="sl-hepct" inputmode="decimal" value="${vIn(d.he_pct)}"></label></div>
+      <div class="kv"><span id="sl-f-he">(${brl(c.base)} ÷ 160) × ${1 + num(d.he_pct) / 100} × ${num(d.he_horas)} h</span><b class="num" id="sl-v-he">${brl(c.he)}</b></div>
+    </details>
+
+    <div class="card">${cab("receber", "Outros recebimentos (variáveis)", `<b class="num cab-v" id="sl-v-extras">${brl(c.extras)}</b>`)}
+      <div id="sl-extras">${linhasVar(d.extras, "extras")}</div>
+      <button class="acao" data-sladd="extras">+ Adicionar recebimento</button>
+    </div>
+
+    <div class="card">${cab("pagar", "Descontos (variáveis)", `<b class="num cab-v crit" id="sl-v-desc">${brl(c.desc)}</b>`)}
+      <div id="sl-descontos">${linhasVar(d.descontos, "descontos")}</div>
+      <button class="acao" data-sladd="descontos">+ Adicionar desconto</button>
+      ${!d.descontos.length && f.anterior?.descontos?.length ? `<button class="acao" data-slrepetir>Repetir descontos de ${mesNome(f.anterior.competencia)}</button>` : ""}
+    </div>
+
+    <div class="card">
+      <label>Data do pagamento<input id="sl-data" type="date" value="${esc(d.data_pagamento || "")}"></label>
+      <button class="btn primario" id="sl-salvar">${f.salvo ? "Salvar alterações" : `Salvar e usar como entrada de ${nm}`}</button>
+      <p class="mini">O líquido vira a entrada "Salário" de ${nm}, usada no Início, no Plano e nos alertas.</p>
+    </div>
+
+    <div class="card" id="sl-saude"></div>
+    <div class="card" id="sl-meses"></div>`;
+  atualizarSalario();
+}
+
+/** Lê o formulário, recalcula e atualiza só os números (sem redesenhar os campos). */
+function lerFormSalario() {
+  const f = formSalario(), d = f.dados, n = (id, def = 0) => { const el = $(id); if (!el) return def; const v = lerNum(el.value); return isNaN(v) ? def : v; };
+  d.base = n("#sl-base", d.base); d.cert_pct = n("#sl-cert", d.cert_pct); d.plantao_horas = n("#sl-plantao");
+  d.he_horas = n("#sl-he"); d.he_pct = n("#sl-hepct", d.he_pct); d.data_pagamento = $("#sl-data")?.value || d.data_pagamento;
+  document.querySelectorAll("[data-sllista]").forEach((inp) => {
+    const it = d[inp.dataset.sllista][+inp.dataset.i]; if (!it) return;
+    if (inp.dataset.campo === "valor") { const v = lerNum(inp.value); it.valor = isNaN(v) ? 0 : v; } else it.descricao = inp.value;
+  });
+  return f;
+}
+function atualizarSalario() {
+  const f = lerFormSalario(), d = f.dados, c = calcSalario(d), media = mediaPlantao(), set = (id, h) => { const el = $(id); if (el) el.innerHTML = h; };
+  set("#sl-liq", brl(c.liquido)); set("#sl-bruto", `bruto ${brl(c.bruto)} · descontos ${brl(c.desc)}`);
+  set("#sl-v-cert", brl(c.cert)); set("#sl-v-plantao", brl(c.plantao)); set("#sl-v-he", brl(c.he)); set("#sl-v-he2", c.he ? brl(c.he) : "opcional");
+  set("#sl-v-extras", brl(c.extras)); set("#sl-v-desc", brl(c.desc));
+  set("#sl-f-plantao", `((${brl(c.base)} ÷ 160) ÷ 3) × ${String(num(d.plantao_horas)).replace(".", ",")} h`);
+  set("#sl-f-he", `(${brl(c.base)} ÷ 160) × ${String(1 + num(d.he_pct) / 100).replace(".", ",")} × ${String(num(d.he_horas)).replace(".", ",")} h`);
+  set("#sl-comp", legenda([["div", `Fixo ${brl(c.base + c.cert)}`], ["fat", `Plantão ${brl(c.plantao)}`], ...(c.he ? [["sobra", `Hora extra ${brl(c.he)}`]] : []),
+    ...(c.extras ? [["sobra", `Outros ${brl(c.extras)}`]] : [])]));
+
+  // saúde do mês: entradas x saídas
+  const s = saudeMes(E.comp, c.liquido), nm = mesNome(E.comp), base = Math.max(s.entradas, s.saidas);
+  let dica = "";
+  if (s.resultado < 0 && c.valorPlantao > 0) {
+    const h = Math.ceil(-s.resultado / c.valorPlantao);
+    dica = `<div class="aviso crit">${ic("alerta")}<span>Faltam <b>${brl(-s.resultado)}</b> para cobrir as contas de ${nm}. Seriam cerca de <b>${h} h</b> a mais de plantão, ou cortar/adiar contas (veja o Plano).</span></div>`;
+  } else if (s.fr != null && s.fr >= LIMIAR_ATENCAO) dica = `<div class="aviso alerta">${ic("alerta")}<span>${pct(s.fr)} da entrada já está comprometida. Evite novas parcelas em ${nm}.</span></div>`;
+  else if (s.resultado > 0) dica = `<div class="aviso ok">${ic("ok")}<span>Sobram <b>${brl(s.resultado)}</b>. Veja na aba Guardado quanto separar.</span></div>`;
+  set("#sl-saude", `${cab("escudo", `Saúde de ${nm}`, `<span class="pill ${s.cls === "pos" ? "pago" : s.cls === "crit" ? "atrasada" : "hoje"}">${s.rotulo}</span>`)}
+    <div class="kv"><span>Salário líquido</span><b class="num">${brl(c.liquido)}</b></div>
+    ${s.outras ? `<div class="kv"><span>Outras entradas do mês</span><b class="num">${brl(s.outras)}</b></div>` : ""}
+    <div class="kv forte"><span>Entradas</span><b class="num pos">${brl(s.entradas)}</b></div>
+    <div class="kv"><span>Contas e dívidas</span><b class="num">−${brl(s.m.div)}</b></div>
+    <div class="kv"><span>Faturas de cartão</span><b class="num">−${brl(s.m.fat)}</b></div>
+    <div class="kv forte"><span>Saídas</span><b class="num">−${brl(s.saidas)}</b></div>
+    ${pilha([["div", s.m.div], ["fat", s.m.fat], ["sobra", Math.max(0, s.resultado)]], base, s.resultado < 0 && s.entradas > 0 ? s.entradas : null)}
+    <div class="kv forte"><span>${s.resultado < 0 ? "Falta" : "Sobra"} · ${pct(s.fr)} comprometido</span><b class="num ${s.resultado < 0 ? "crit" : "pos"}">${brl(s.resultado)}</b></div>
+    ${s.m.estimado > 0 ? `<p class="mini nota">Saídas incluem ${brl(s.m.estimado)} estimados (contas fixas e parcelas ainda não lançadas).</p>` : ""}
+    ${dica}`);
+
+  // próximos meses
+  const linhas = [0, 1, 2].map((k) => {
+    const comp = addMeses(E.comp + "-01", k).slice(0, 7);
+    const liq = k === 0 ? c.liquido : calcSalario(salarioDo(comp).dados).liquido;
+    return { ...saudeMes(comp, liq), estimado: k > 0 && !salarioDo(comp).salvo };
+  });
+  set("#sl-meses", `${cab("calendario", "Salário x dívidas · 3 meses")}
+    <div class="tab-mes"><div class="th"><span>Mês</span><span>Entradas</span><span>Saídas</span><span>Resultado</span></div>
+    ${linhas.map((l) => `<div class="tr"><span>${maiusc(mesNome(l.comp)).slice(0, 3)}${l.estimado ? "*" : ""}</span><span class="num">${kBRL(l.entradas)}</span><span class="num">${kBRL(l.saidas)}</span>
+      <span class="num ${l.resultado < 0 ? "crit" : "pos"}">${l.resultado > 0 ? "+" : ""}${kBRL(l.resultado)}</span></div>`).join("")}</div>
+    <p class="mini">* salário estimado com plantão na média (${media} h) e sem variáveis. Saídas = contas lançadas + faturas + estimativas.</p>`);
+}
+
+async function salvarSalario() {
+  const f = lerFormSalario(), d = f.dados, c = calcSalario(d), comp = E.comp, nm = mesNome(comp);
+  if (!(c.base > 0)) return toast("Informe o salário");
+  if (!d.data_pagamento) return toast("Informe a data do pagamento");
+  const limpa = (l) => l.filter((x) => num(x.valor) !== 0 || (x.descricao || "").trim()).map((x) => ({ descricao: (x.descricao || "").trim(), valor: cent(x.valor) }));
+  const salvoRow = (E.todas?.sal || []).find((s) => s.competencia === comp);
+  const rec = recSalario(comp);
+  const gravar = async (substituir) => {
+    let recId = substituir ? rec?.id : null;
+    if (recId) {
+      await sb.atualizar("recebimentos", `id=eq.${recId}`, rec.status === "recebido" ? { valor_previsto: c.liquido } : { valor_previsto: c.liquido, data_prevista: d.data_pagamento });
+    } else {
+      const [n] = await sb.inserir("recebimentos", [{ competencia: comp, descricao: "Salário", categoria: "Salário", origem: "salario",
+        valor_previsto: c.liquido, valor_recebido: 0, data_prevista: d.data_pagamento, status: "previsto", recorrente: false }]);
+      recId = n.id;
+    }
+    await sb.req("POST", "salario_mes?on_conflict=competencia", [{ competencia: comp, base: c.base, cert_pct: num(d.cert_pct), plantao_horas: num(d.plantao_horas),
+      he_horas: num(d.he_horas), he_pct: num(d.he_pct), extras: limpa(d.extras), descontos: limpa(d.descontos), bruto: c.bruto, liquido: c.liquido,
+      data_pagamento: d.data_pagamento, recebimento_id: recId, atualizado_em: new Date().toISOString() }], { Prefer: "resolution=merge-duplicates,return=representation" });
+    E.salForm = null;
+  };
+  const vinculado = rec && salvoRow?.recebimento_id === rec.id;
+  if (rec && !vinculado && Math.abs(valorRec(rec) - c.liquido) > 0.009) {
+    abrirFolha(`<h3>Atualizar a entrada de ${nm}?</h3>
+      <p class="sub">"${esc(rec.descricao)}" está lançada com <b>${brl(valorRec(rec))}</b>. O salário calculado é <b>${brl(c.liquido)}</b>.</p>
+      <button class="btn primario" id="f-ok">Trocar por ${brl(c.liquido)}</button>
+      <button class="btn" id="f-sep">Manter as duas (lançar o salário separado)</button>
+      <button class="btn" data-fechar>Cancelar</button>`);
+    $("#f-ok").onclick = () => executar(() => gravar(true), "Salário salvo ✔");
+    $("#f-sep").onclick = () => executar(() => gravar(false), "Salário lançado ✔");
+    return;
+  }
+  await executar(() => gravar(!!rec), "Salário salvo ✔");
+}
+
+/* ------------------------------------------------------------------ aba Guardado */
+const TIPOS_GUARDADO = [["CAIXINHA", "Caixinha / cofrinho"], ["POUPANCA", "Poupança"], ["CDB", "CDB / RDB"], ["LCI_LCA", "LCI / LCA"], ["TESOURO", "Tesouro Direto"],
+  ["FUNDO", "Fundo de investimento"], ["ACOES", "Ações / FIIs / ETFs"], ["PREVIDENCIA", "Previdência"], ["CRIPTO", "Cripto"], ["DINHEIRO", "Dinheiro guardado"], ["OUTRO", "Outro"]];
+const FINALIDADES = [["reserva", "Reserva de emergência", "res"], ["investimento", "Investimento (longo prazo)", "inv"], ["objetivo", "Objetivo (viagem, carro…)", "obj"]];
+function rotuloTipo(i) {
+  const m = { FIXED_INCOME: i.subtipo || "Renda fixa", MUTUAL_FUND: "Fundo", EQUITY: "Ações", ETF: "ETF", SECURITY: "Previdência", COE: "COE", OTHER: "Outro" };
+  const t = m[i.tipo] || (TIPOS_GUARDADO.find(([k]) => k === i.tipo) || [])[1] || i.tipo || "";
+  return String(t).replace(/_/g, " ").replace(/^TREASURY$/, "Tesouro");
+}
+/** Tudo o que está guardado: investimentos do Open Finance, poupanças conectadas e lançamentos manuais. */
+function guardado() {
+  return memo("guardado", () => {
+    const fins = E.plan?.guardado_fin || {};
+    const inv = (E.todas?.inv || []).filter((i) => i.ativo !== false && num(i.saldo) > 0).map((i) => ({ ...i, chave: `i${i.id}`, origem: i.manual ? "manual" : "of" }));
+    const poup = (E.d?.contas || []).filter((c) => c.subtipo === "SAVINGS_ACCOUNT" && num(c.saldo) > 0).map((c) => ({
+      chave: `c${c.id}`, id: c.id, nome: "Poupança", instituicao: c.nome, tipo: "POUPANCA", saldo: num(c.saldo), finalidade: fins[`c${c.id}`] || "reserva", origem: "conta" }));
+    const itens = [...inv, ...poup].sort((a, b) => num(b.saldo) - num(a.saldo));
+    const porFin = { reserva: 0, investimento: 0, objetivo: 0 };
+    for (const i of itens) porFin[i.finalidade in porFin ? i.finalidade : "reserva"] += num(i.saldo);
+    for (const k in porFin) porFin[k] = cent(porFin[k]);
+    const rend = itens.filter((i) => i.rendimento != null);
+    return { itens, porFin, total: cent(soma(itens, (i) => i.saldo)), rendimento: rend.length ? cent(soma(rend, (i) => i.rendimento)) : null,
+      resgatados: (E.todas?.inv || []).filter((i) => i.ativo === false).length,
+      emConta: cent(soma((E.d?.contas || []).filter((c) => c.tipo === "CHECKING" && c.subtipo !== "SAVINGS_ACCOUNT"), (c) => c.saldo)) };
+  });
+}
+
+function rGuardado(el) {
+  const g = guardado(), r = reserva(), a = aporte(hojeComp() === E.comp ? E.comp : E.comp), nm = mesNome(E.comp);
+  const porInst = new Map();
+  for (const i of g.itens) { const k = i.instituicao || "Sem instituição"; if (!porInst.has(k)) porInst.set(k, []); porInst.get(k).push(i); }
+  const lista = [...porInst.entries()].sort((x, y) => soma(y[1], (i) => i.saldo) - soma(x[1], (i) => i.saldo)).map(([inst, its]) => `
+    <div class="grupo-inst"><div class="gi-cab">${avatar({ nome: inst, instituicao: inst }, true)}<span>${esc(inst)}</span><b class="num">${brl(soma(its, (i) => i.saldo))}</b></div>
+    <ul class="lista">${its.map((i) => `<li class="item" data-gdedit="${i.chave}">
+      <div class="meio"><div class="tit">${esc(i.nome)}</div>
+        <div class="det">${esc(rotuloTipo(i))}${i.taxa ? ` · ${esc(i.taxa)}` : ""}${i.vencimento ? ` · vence ${dataBR(i.vencimento).slice(3)}` : ""} · <span class="tag-${i.origem}">${i.origem === "manual" ? "manual" : "Open Finance"}</span></div></div>
+      <div class="dir"><div class="v num">${brl(i.saldo)}</div><div class="det">${(FINALIDADES.find(([k]) => k === i.finalidade) || FINALIDADES[0])[1].split(" (")[0]}</div></div></li>`).join("")}</ul></div>`).join("");
+
+  el.innerHTML = `
+    <div class="card hero">
+      <div class="rotulo">Guardado e investido</div>
+      <div class="valor num pos">${brl(g.total)}</div>
+      <div class="sub2">${g.itens.length} ${g.itens.length === 1 ? "aplicação" : "aplicações"}${g.rendimento != null ? ` · rendimento ${brl(g.rendimento)}` : ""}</div>
+      ${g.total > 0 ? pilha([["res", g.porFin.reserva], ["inv", g.porFin.investimento], ["obj", g.porFin.objetivo]], g.total) : ""}
+      ${legenda([["res", `Reserva ${brl(g.porFin.reserva)}`], ["inv", `Investimentos ${brl(g.porFin.investimento)}`], ["obj", `Objetivos ${brl(g.porFin.objetivo)}`]])}
+    </div>
+
+    <div class="card">${cab("escudo", "Reserva de emergência", `<b class="num cab-v">${pct(r.fr).replace(",0%", "%")}</b>`)}
+      ${barra(r.fr, null, "pos")}
+      <div class="kv"><span>Guardado para emergências</span><b class="num">${brl(r.atual)}</b></div>
+      <div class="kv"><span>Meta (${r.metaPropria ? "valor próprio" : `${r.meses} meses × ${brl(r.custo)} de custo essencial`})</span><b class="num">${brl(r.meta)}</b></div>
+      <div class="kv forte"><span>${r.falta > 0 ? "Falta" : "Meta atingida"}</span><b class="num ${r.falta > 0 ? "" : "pos"}">${r.falta > 0 ? brl(r.falta) : "✔"}</b></div>
+      ${r.cobertura != null ? `<p class="mini">Cobre ${String((r.cobertura).toFixed(1)).replace(".", ",")} ${r.cobertura >= 1 && r.cobertura < 2 ? "mês" : "meses"} das contas essenciais.</p>` : ""}
+      <div class="chips-meta">${[3, 6, 12].map((n) => `<button data-metameses="${n}" class="${!r.metaPropria && r.meses === n ? "ativo" : ""}">${n} meses</button>`).join("")}</div>
+    </div>
+
+    <div class="card">${cab("alvo", `Quanto guardar em ${nm}`, `<b class="num cab-v pos">${a.base > 0 ? brl(a.total) : "—"}</b>`)}
+      ${a.base > 0 ? a.passos.filter((p) => p.v > 0 && p.icone !== "carteira").map((p) => `<div class="kv"><span>${esc(p.txt)}</span><b class="num">${brl(p.v)}</b></div>`).join("")
+        : a.resultado > 0 && a.caixaFim != null && a.caixaFim <= 0
+          ? `<p class="mini">As contas de ${nm} cabem na renda (sobra ${brl(a.resultado)}), mas o saldo previsto em conta no fim do mês é ${brl(a.caixaFim)}. Guarde quando o dinheiro entrar e as contas estiverem pagas.</p>`
+          : `<p class="mini">Sem sobra prevista em ${nm}: faltam ${brl(a.corte || 0)}. Veja o Plano para cortar ou adiar contas.</p>`}
+      <button class="acao" data-ir="plano">Ver o plano completo</button>
+    </div>
+
+    <div class="card">${cab("banco", "Onde está o dinheiro")}
+      ${g.itens.length ? lista : `<div class="vazio">Nada guardado ainda. Lance abaixo o que você tem em caixinhas, poupança ou investimentos.</div>`}
+      <button class="btn primario" data-gdnovo>+ Adicionar valor guardado</button>
+      <p class="mini">Os investimentos dos bancos conectados (Open Finance) se atualizam todo dia. O que não aparecer, lance à mão.
+        ${g.resgatados ? ` ${g.resgatados} ${g.resgatados === 1 ? "aplicação já resgatada fica oculta" : "aplicações já resgatadas ficam ocultas"}.` : ""}</p>
+      <div class="kv"><span>Saldo em conta corrente (dia a dia, fora do total)</span><b class="num ${g.emConta < 0 ? "crit" : ""}">${brl(g.emConta)}</b></div>
+    </div>`;
+}
+
+function editarGuardado(chave) {
+  const g = guardado(), it = chave ? g.itens.find((i) => i.chave === chave) : null;
+  const manual = !it || it.origem === "manual";
+  const finSel = (v) => `<label>Para que serve<select id="g-fin">${FINALIDADES.map(([k, t]) => `<option value="${k}" ${k === (v || "reserva") ? "selected" : ""}>${t}</option>`).join("")}</select></label>`;
+  if (!manual) {
+    abrirFolha(`<h3>${esc(it.nome)}</h3><p class="sub">${esc(it.instituicao || "")} · ${brl(it.saldo)}<br>${it.origem === "conta" ? "Poupança conectada" : "Atualizado pelo Open Finance"}: o valor vem do banco.</p>
+      ${finSel(it.finalidade)}<button class="btn primario" id="f-ok">Salvar</button><button class="btn" data-fechar>Cancelar</button>`);
+    $("#f-ok").onclick = () => {
+      const fin = $("#g-fin").value;
+      executar(() => it.origem === "conta" ? salvarPlano("guardado_fin", { ...(E.plan?.guardado_fin || {}), [it.chave]: fin })
+        : sb.atualizar("investimentos", `id=eq.${it.id}`, { finalidade: fin }), "Atualizado ✔");
+    };
+    return;
+  }
+  abrirFolha(`<h3>${it ? "Editar valor guardado" : "Adicionar valor guardado"}</h3>
+    <label>Nome<input id="g-nome" value="${esc(it?.nome || "")}" placeholder="Ex.: Caixinha reserva, CDB 110%"></label>
+    <div class="linha2"><label>Onde está<input id="g-inst" value="${esc(it?.instituicao || "")}" placeholder="Ex.: Mercado Pago"></label>
+      <label>Tipo<select id="g-tipo">${TIPOS_GUARDADO.map(([k, t]) => `<option value="${k}" ${k === (it?.tipo || "CAIXINHA") ? "selected" : ""}>${t}</option>`).join("")}</select></label></div>
+    <div class="linha2"><label>Valor hoje (R$)<input id="g-saldo" inputmode="decimal" value="${it ? vIn(it.saldo) : ""}" placeholder="0,00"></label>
+      <label>Rende (opcional)<input id="g-taxa" value="${esc(it?.taxa || "")}" placeholder="Ex.: 100% CDI"></label></div>
+    ${finSel(it?.finalidade)}
+    <button class="btn primario" id="f-ok">Salvar</button>
+    ${it ? `<button class="btn perigo" id="f-del">${ic("lixo")} Excluir</button>` : ""}
+    <button class="btn" data-fechar>Cancelar</button>`);
+  $("#f-ok").onclick = () => {
+    const nome = $("#g-nome").value.trim(), saldo = lerNum($("#g-saldo").value);
+    if (!nome) return toast("Dê um nome");
+    if (isNaN(saldo) || saldo < 0) return toast("Valor inválido");
+    const dados = { nome, instituicao: $("#g-inst").value.trim() || null, tipo: $("#g-tipo").value, saldo: cent(saldo), taxa: $("#g-taxa").value.trim() || null,
+      finalidade: $("#g-fin").value, manual: true, ativo: true, atualizado_em: new Date().toISOString() };
+    executar(() => it ? sb.atualizar("investimentos", `id=eq.${it.id}`, dados) : sb.inserir("investimentos", [dados]), it ? "Atualizado ✔" : "Adicionado ✔");
+  };
+  if (it) $("#f-del").onclick = () => executar(() => sb.excluir("investimentos", `id=eq.${it.id}`), "Excluído");
+}
+
+/* eventos das abas Salário e Guardado */
+document.addEventListener("input", (ev) => { if (ev.target.closest('section[data-aba="salario"]') && ev.target.matches("input")) atualizarSalario(); });
+document.addEventListener("click", (ev) => {
+  const t = ev.target.closest("[data-slhoras],[data-sladd],[data-slrem],[data-slrepetir],#sl-salvar,[data-gdedit],[data-gdnovo]");
+  if (!t) return;
+  if (t.dataset.gdedit) return editarGuardado(t.dataset.gdedit);
+  if (t.dataset.gdnovo !== undefined) return editarGuardado(null);
+  if (t.id === "sl-salvar") { t.disabled = true; return salvarSalario().finally(() => { t.disabled = false; }); }
+  const f = lerFormSalario();
+  if (t.dataset.slhoras != null) { f.dados.plantao_horas = +t.dataset.slhoras; $("#sl-plantao").value = vIn(f.dados.plantao_horas); return atualizarSalario(); }
+  if (t.dataset.sladd) { f.dados[t.dataset.sladd].push({ descricao: "", valor: 0 }); }
+  if (t.dataset.slrem) { const [k, i] = t.dataset.slrem.split(":"); f.dados[k].splice(+i, 1); }
+  if (t.dataset.slrepetir !== undefined) f.dados.descontos = JSON.parse(JSON.stringify(f.anterior?.descontos || []));
+  $("#sl-extras").innerHTML = linhasVar(f.dados.extras, "extras");
+  $("#sl-descontos").innerHTML = linhasVar(f.dados.descontos, "descontos");
+  if (t.dataset.sladd) { const ins = document.querySelectorAll(`[data-sllista="${t.dataset.sladd}"][data-campo="descricao"]`); ins[ins.length - 1]?.focus(); }
+  if (t.dataset.slrepetir !== undefined) t.remove();
+  atualizarSalario();
+});
+
 /* ------------------------------------------------------------------ navegação e eventos */
 function irPara(aba) {
-  const nova = ["painel", "cartoes", "contas", "lancar", "plano"].includes(aba) ? aba : "painel";
+  const nova = ["painel", "cartoes", "contas", "lancar", "plano", "salario", "guardado"].includes(aba) ? aba : "painel";
   if (nova !== E.aba && nova === "cartoes" && !E.abrirCartaoDireto) E.cartaoSel = null;
   E.abrirCartaoDireto = false;
   E.aba = nova;
