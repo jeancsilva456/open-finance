@@ -250,6 +250,7 @@ async function carregarTodas() {
   E.plan = plan ? Object.fromEntries(plan.map((r) => [r.chave, r.valor])) : (store.get("plano", {}) || {});
   E.txFatura = {};
   E.cache = {};
+  E.progForm = null;
 }
 
 /** Guarda uma preferência do planejamento (tabela planejamento; sem ela, no aparelho). */
@@ -772,7 +773,7 @@ function anel(nota, cls) {
     <text x="50" y="54" class="n">${nota}</text><text x="50" y="70" class="de">de 100</text></svg>`;
 }
 
-function graficoProjecao(pj) {
+function graficoProjecao(pj, compacto = pj.length > 6) {
   const W = 340, H = 170, topo = 18, base = H - 22, n = pj.length, slot = W / n, bw = Math.min(34, slot * 0.56);
   const max = Math.max(1, ...pj.map((p) => Math.max(p.saidas, p.renda))) * 1.08;
   const y = (v) => base - (v / max) * (base - topo);
@@ -783,8 +784,8 @@ function graficoProjecao(pj) {
     g += `<rect x="${x}" y="${yTot}" width="${bw}" height="${Math.max(0, yDiv - yTot)}" rx="3" class="b-fat"/>`;
     if (p.renda > 0) g += `<line x1="${x - 6}" x2="${x + bw + 6}" y1="${y(p.renda)}" y2="${y(p.renda)}" class="l-renda ${p.rendaEst ? "est" : ""}"/>`;
     const yR = p.renda ? y(p.renda) : null, perto = yR != null && yR > yTot - 16 && yR < yTot + 4;
-    g += `<text x="${x + bw / 2}" y="${(perto ? Math.min(yR, yTot) : yTot) - 5}" class="t-v ${acima ? "crit" : ""}">${kBRL(p.saidas)}</text>`;
-    g += `<text x="${x + bw / 2}" y="${H - 6}" class="t-m">${compCurta(p.comp)}</text>`;
+    if (!compacto || acima) g += `<text x="${x + bw / 2}" y="${(perto ? Math.min(yR, yTot) : yTot) - 5}" class="t-v ${acima ? "crit" : ""}">${compacto ? "!" : kBRL(p.saidas)}</text>`;
+    g += `<text x="${x + bw / 2}" y="${H - 6}" class="t-m">${compacto ? maiusc(MESES[+p.comp.slice(5, 7) - 1].slice(0, 3)) : compCurta(p.comp)}</text>`;
   });
   return `<svg class="graf" viewBox="0 0 ${W} ${H}" role="img" aria-label="Projeção dos próximos 6 meses">${g}</svg>`;
 }
@@ -2152,6 +2153,8 @@ function salarioDo(comp) {
   if (salvo) return { salvo: true, dados: { ...SAL_PADRAO, ...salvo, extras: salvo.extras || [], descontos: salvo.descontos || [],
     data_pagamento: salvo.data_pagamento || rec?.data_prevista || "" } };
   const ant = [...S].filter((s) => s.competencia < comp).sort((a, b) => b.competencia.localeCompare(a.competencia))[0];
+  const prog = E.plan?.salario_programa;
+  if (prog) return { salvo: false, programado: true, anterior: ant || null, dados: dadosDoPrograma(prog, comp, rec) };
   const diaPag = (rec?.data_prevista || ant?.data_pagamento || (E.todas?.receb || []).filter((r) => /sal[aá]rio/i.test(r.descricao || "")).map((r) => r.data_prevista).filter(Boolean).sort().at(-1) || "")
     .slice(8, 10) || "05";
   return { salvo: false, anterior: ant || null, dados: { ...SAL_PADRAO, base: num(ant?.base) || SAL_PADRAO.base, cert_pct: ant ? num(ant.cert_pct) : SAL_PADRAO.cert_pct,
@@ -2171,24 +2174,30 @@ function saudeMes(comp, liquido) {
 function formSalario() {
   if (!E.salForm || E.salForm.comp !== E.comp) {
     const s = salarioDo(E.comp);
-    E.salForm = { comp: E.comp, salvo: s.salvo, anterior: s.anterior, dados: JSON.parse(JSON.stringify(s.dados)) };
+    E.salForm = { comp: E.comp, salvo: s.salvo, programado: s.programado, anterior: s.anterior, dados: JSON.parse(JSON.stringify(s.dados)) };
   }
   return E.salForm;
 }
 const vIn = (v) => (v === "" || v == null ? "" : String(cent(v)).replace(".", ","));
 const lerNum = (t) => { const s = String(t || "").trim(); if (!s) return 0; try { return parseValor(s); } catch { return NaN; } };
 
-function linhasVar(lista, chave) {
-  return lista.map((x, i) => `<div class="sl-linha"><input data-sllista="${chave}" data-i="${i}" data-campo="descricao" value="${esc(x.descricao || "")}" placeholder="${chave === "extras" ? "Ex.: PLR, reembolso" : "Ex.: INSS, IR, plano"}">
-    <input data-sllista="${chave}" data-i="${i}" data-campo="valor" inputmode="decimal" value="${vIn(x.valor)}" placeholder="0,00">
-    <button class="icone" data-slrem="${chave}:${i}" aria-label="Remover">${ic("lixo")}</button></div>`).join("");
+function linhasVar(lista, chave, pre = "sl") {
+  return lista.map((x, i) => `<div class="sl-linha"><input data-${pre}lista="${chave}" data-i="${i}" data-campo="descricao" value="${esc(x.descricao || "")}" placeholder="${chave === "extras" ? "Ex.: PLR, reembolso" : "Ex.: INSS, IR, plano"}">
+    <input data-${pre}lista="${chave}" data-i="${i}" data-campo="valor" inputmode="decimal" value="${vIn(x.valor)}" placeholder="0,00">
+    <button class="icone" data-${pre}rem="${chave}:${i}" aria-label="Remover">${ic("lixo")}</button></div>`).join("");
 }
 
+function segSalario() {
+  const seg = E.segSal || "mes";
+  return `<div class="seg"><button data-segsal="mes" class="${seg === "mes" ? "ativo" : ""}">Mês de ${mesNome(E.comp)}</button>
+    <button data-segsal="meses" class="${seg === "meses" ? "ativo" : ""}">Próximos meses</button></div>`;
+}
 function rSalario(el) {
+  if ((E.segSal || "mes") === "meses") return rSalarioMeses(el);
   const f = formSalario(), d = f.dados, c = calcSalario(d), nm = mesNome(E.comp), media = mediaPlantao();
-  el.innerHTML = `
+  el.innerHTML = segSalario() + `
     <div class="card hero">
-      <div class="rotulo">Salário de ${nm} ${f.salvo ? "" : "<span class=\"pill previsto\">prévia</span>"}</div>
+      <div class="rotulo">Salário de ${nm} ${f.salvo ? "" : `<span class="pill previsto">${f.programado ? "programado" : "prévia"}</span>`}</div>
       <div class="valor num pos" id="sl-liq">${brl(c.liquido)}</div>
       <div class="sub2" id="sl-bruto">bruto ${brl(c.bruto)} · descontos ${brl(c.desc)}</div>
       <div id="sl-comp"></div>
@@ -2288,27 +2297,30 @@ function atualizarSalario() {
     <p class="mini">* salário estimado com plantão na média (${media} h) e sem variáveis. Saídas = contas lançadas + faturas + estimativas.</p>`);
 }
 
+const limpaVar = (l) => (l || []).filter((x) => num(x.valor) !== 0 || (x.descricao || "").trim()).map((x) => ({ descricao: (x.descricao || "").trim(), valor: cent(x.valor) }));
+/** Grava o salário de um mês e a entrada "Salário" ligada a ele (substituir = atualiza a entrada já existente). */
+async function gravarSalarioMes(comp, d, substituir) {
+  const c = calcSalario(d), rec = recSalario(comp);
+  let recId = substituir ? rec?.id : null;
+  if (recId) {
+    await sb.atualizar("recebimentos", `id=eq.${recId}`, rec.status === "recebido" ? { valor_previsto: c.liquido } : { valor_previsto: c.liquido, data_prevista: d.data_pagamento });
+  } else {
+    const [n] = await sb.inserir("recebimentos", [{ competencia: comp, descricao: "Salário", categoria: "Salário", origem: "salario",
+      valor_previsto: c.liquido, valor_recebido: 0, data_prevista: d.data_pagamento, status: "previsto", recorrente: false }]);
+    recId = n.id;
+  }
+  await sb.req("POST", "salario_mes?on_conflict=competencia", [{ competencia: comp, base: c.base, cert_pct: num(d.cert_pct), plantao_horas: num(d.plantao_horas),
+    he_horas: num(d.he_horas), he_pct: num(d.he_pct), extras: limpaVar(d.extras), descontos: limpaVar(d.descontos), bruto: c.bruto, liquido: c.liquido,
+    data_pagamento: d.data_pagamento, recebimento_id: recId, atualizado_em: new Date().toISOString() }], { Prefer: "resolution=merge-duplicates,return=representation" });
+}
+
 async function salvarSalario() {
   const f = lerFormSalario(), d = f.dados, c = calcSalario(d), comp = E.comp, nm = mesNome(comp);
   if (!(c.base > 0)) return toast("Informe o salário");
   if (!d.data_pagamento) return toast("Informe a data do pagamento");
-  const limpa = (l) => l.filter((x) => num(x.valor) !== 0 || (x.descricao || "").trim()).map((x) => ({ descricao: (x.descricao || "").trim(), valor: cent(x.valor) }));
   const salvoRow = (E.todas?.sal || []).find((s) => s.competencia === comp);
   const rec = recSalario(comp);
-  const gravar = async (substituir) => {
-    let recId = substituir ? rec?.id : null;
-    if (recId) {
-      await sb.atualizar("recebimentos", `id=eq.${recId}`, rec.status === "recebido" ? { valor_previsto: c.liquido } : { valor_previsto: c.liquido, data_prevista: d.data_pagamento });
-    } else {
-      const [n] = await sb.inserir("recebimentos", [{ competencia: comp, descricao: "Salário", categoria: "Salário", origem: "salario",
-        valor_previsto: c.liquido, valor_recebido: 0, data_prevista: d.data_pagamento, status: "previsto", recorrente: false }]);
-      recId = n.id;
-    }
-    await sb.req("POST", "salario_mes?on_conflict=competencia", [{ competencia: comp, base: c.base, cert_pct: num(d.cert_pct), plantao_horas: num(d.plantao_horas),
-      he_horas: num(d.he_horas), he_pct: num(d.he_pct), extras: limpa(d.extras), descontos: limpa(d.descontos), bruto: c.bruto, liquido: c.liquido,
-      data_pagamento: d.data_pagamento, recebimento_id: recId, atualizado_em: new Date().toISOString() }], { Prefer: "resolution=merge-duplicates,return=representation" });
-    E.salForm = null;
-  };
+  const gravar = async (substituir) => { await gravarSalarioMes(comp, d, substituir); E.salForm = null; if (E.salPlano) delete E.salPlano[comp]; };
   const vinculado = rec && salvoRow?.recebimento_id === rec.id;
   if (rec && !vinculado && Math.abs(valorRec(rec) - c.liquido) > 0.009) {
     abrirFolha(`<h3>Atualizar a entrada de ${nm}?</h3>
@@ -2322,6 +2334,180 @@ async function salvarSalario() {
   }
   await executar(() => gravar(!!rec), "Salário salvo ✔");
 }
+
+/* ------------------------------------------------------------------ salário: próximos meses e programação */
+const PROG_PADRAO = { base: 10500, cert_pct: 5, plantao_horas: 94, he_pct: 50, dia: 5, reajuste: null, extras: [], descontos: [] };
+const clone = (o) => JSON.parse(JSON.stringify(o ?? null));
+/** Salário-base do mês pela programação (com reajuste a partir de um mês). */
+const baseDoPrograma = (p, comp) => (p.reajuste?.desde && num(p.reajuste.base) > 0 && comp >= p.reajuste.desde ? num(p.reajuste.base) : num(p.base));
+function dadosDoPrograma(p, comp, rec = recSalario(comp)) {
+  return { base: baseDoPrograma(p, comp), cert_pct: num(p.cert_pct), plantao_horas: num(p.plantao_horas), he_horas: 0, he_pct: num(p.he_pct),
+    extras: clone(p.extras || []), descontos: clone(p.descontos || []), data_pagamento: rec?.data_prevista || diaNoMes(comp, p.dia || 5) };
+}
+/** Programação em edição (a salva ou uma montada a partir do último mês salvo). */
+function progForm() {
+  if (!E.progForm) {
+    const salvo = E.plan?.salario_programa;
+    if (salvo) E.progForm = { ...PROG_PADRAO, ...clone(salvo) };
+    else {
+      const ult = [...(E.todas?.sal || [])].sort((a, b) => b.competencia.localeCompare(a.competencia))[0];
+      const dia = (ult?.data_pagamento || recSalario(hojeComp())?.data_prevista || "").slice(8, 10);
+      E.progForm = { ...PROG_PADRAO, ...(ult ? { base: num(ult.base), cert_pct: num(ult.cert_pct), he_pct: num(ult.he_pct), descontos: clone(ult.descontos || []) } : {}),
+        plantao_horas: mediaPlantao(), dia: +dia || 5 };
+    }
+  }
+  return E.progForm;
+}
+const mesesPlano = () => Array.from({ length: E.salN || 12 }, (_, k) => addMeses(hojeComp() + "-01", k).slice(0, 7));
+/** Dados de um mês na lista: edição em andamento > salvo > programação. */
+function dadosPlanoMes(comp) {
+  E.salPlano ||= {};
+  if (E.salPlano[comp]) return { dados: E.salPlano[comp], estado: "editado" };
+  const s = salarioDo(comp);
+  return { dados: s.dados, estado: s.salvo ? "salvo" : s.programado ? "programado" : "prévia" };
+}
+
+function rSalarioMeses(el) {
+  const p = progForm(), n = E.salN || 12, nSuj = Object.keys(E.salPlano || {}).length;
+  el.innerHTML = segSalario() + `
+    <div class="card hero" id="pm-hero"></div>
+    <div class="card">${cab("calendario", "Mês a mês", `<div class="chips-meta mini-chips">${[6, 12].map((k) => `<button data-saln="${k}" class="${n === k ? "ativo" : ""}">${k}</button>`).join("")}</div>`)}
+      <p class="mini">Ajuste as horas de cada mês. Para extras, descontos ou datas, toque em "detalhes".</p>
+      <div id="pm-lista">${mesesPlano().map((c) => linhaPlanoMes(c)).join("")}</div>
+      <button class="btn primario" id="pm-salvar" ${nSuj ? "" : "disabled"}>${nSuj ? `Salvar ${nSuj} ${nSuj === 1 ? "mês alterado" : "meses alterados"}` : "Altere as horas para salvar"}</button>
+      <button class="btn" id="pm-tudo">Salvar os ${n} meses como entradas</button>
+    </div>
+
+    <details class="card" id="pm-prog" ${E.progAberta ? "open" : ""}><summary class="card-cab"><span class="card-ic">${ic("ajustes")}</span><h2>Programação</h2><span class="mini">${E.plan?.salario_programa ? "ativa" : "definir"}</span></summary>
+      <p class="mini">Vale para os meses que você ainda não salvou. Mudou algo? Aplique de novo.</p>
+      <div class="linha2"><label>Salário (R$)<input id="pg-base" inputmode="decimal" value="${vIn(p.base)}"></label>
+        <label>Certificação (%)<input id="pg-cert" inputmode="decimal" value="${vIn(p.cert_pct)}"></label></div>
+      <div class="linha2"><label>Plantão padrão (h)<input id="pg-plantao" inputmode="decimal" value="${vIn(p.plantao_horas)}"></label>
+        <label>Dia do pagamento<input id="pg-dia" type="number" min="1" max="31" value="${num(p.dia) || 5}"></label></div>
+      <div class="linha2"><label>Reajuste: novo salário<input id="pg-rbase" inputmode="decimal" value="${p.reajuste ? vIn(p.reajuste.base) : ""}" placeholder="opcional"></label>
+        <label>A partir de<input id="pg-rdesde" type="month" value="${esc(p.reajuste?.desde || "")}"></label></div>
+      <label>Adicional da hora extra (%)<input id="pg-hepct" inputmode="decimal" value="${vIn(p.he_pct)}"></label>
+      <h4 class="sub-tit">Descontos fixos todo mês</h4><div id="pg-descontos">${linhasVar(p.descontos, "descontos", "pg")}</div>
+      <button class="acao" data-pgadd="descontos">+ Desconto fixo</button>
+      <h4 class="sub-tit">Recebimentos fixos todo mês</h4><div id="pg-extras">${linhasVar(p.extras, "extras", "pg")}</div>
+      <button class="acao" data-pgadd="extras">+ Recebimento fixo</button>
+      <label class="check"><input type="checkbox" id="pg-sobrescrever"> Refazer também os meses já salvos</label>
+      <button class="btn primario" id="pg-aplicar">Aplicar aos próximos ${n} meses</button>
+    </details>`;
+  atualizarPlanoMeses();
+}
+
+function linhaPlanoMes(comp) {
+  const { dados: d, estado } = dadosPlanoMes(comp);
+  return `<div class="pm-mes" data-pmcomp="${comp}">
+    <div class="pm-top"><b>${maiusc(mesNome(comp))} ${comp.slice(0, 4)}</b><span class="pill ${estado === "salvo" ? "pago" : estado === "editado" ? "hoje" : "previsto"}" id="pm-st-${comp}">${estado}</span>
+      <span class="pm-liq num" id="pm-liq-${comp}"></span></div>
+    <div class="pm-campos"><label>Plantão (h)<input data-pmcampo="plantao_horas" data-comp="${comp}" inputmode="decimal" value="${vIn(d.plantao_horas)}"></label>
+      <label>Hora extra (h)<input data-pmcampo="he_horas" data-comp="${comp}" inputmode="decimal" value="${vIn(d.he_horas) || ""}" placeholder="0"></label>
+      <div class="pm-res"><small>Sobra do mês</small><b class="num" id="pm-res-${comp}"></b></div></div>
+    <div class="pm-det"><span id="pm-det-${comp}"></span><button class="acao" data-slmes="${comp}">detalhes ›</button></div>
+  </div>`;
+}
+
+/** Recalcula valores, totais e gráfico da lista de meses (sem redesenhar os campos). */
+function atualizarPlanoMeses() {
+  const linhas = mesesPlano().map((comp) => {
+    const { dados, estado } = dadosPlanoMes(comp), c = calcSalario(dados), sm = saudeMes(comp, c.liquido);
+    return { comp, estado, c, sm };
+  });
+  const set = (id, h) => { const el = document.getElementById(id); if (el) el.innerHTML = h; };
+  for (const l of linhas) {
+    set(`pm-liq-${l.comp}`, brl(l.c.liquido));
+    set(`pm-res-${l.comp}`, `<span class="${l.sm.resultado < 0 ? "crit" : "pos"}">${l.sm.resultado > 0 ? "+" : ""}${brl(l.sm.resultado)}</span>`);
+    set(`pm-det-${l.comp}`, `fixo ${kBRL(l.c.base + l.c.cert)} · plantão ${kBRL(l.c.plantao)}${l.c.he ? ` · HE ${kBRL(l.c.he)}` : ""}${l.c.extras ? ` · +${kBRL(l.c.extras)}` : ""}${l.c.desc ? ` · −${kBRL(l.c.desc)}` : ""} · saídas ${kBRL(l.sm.saidas)}`);
+    const st = document.getElementById(`pm-st-${l.comp}`); if (st) { st.textContent = l.estado; st.className = `pill ${l.estado === "salvo" ? "pago" : l.estado === "editado" ? "hoje" : "previsto"}`; }
+  }
+  const tl = cent(soma(linhas, (l) => l.c.liquido)), ts = cent(soma(linhas, (l) => l.sm.saidas)), te = cent(soma(linhas, (l) => l.sm.entradas));
+  const neg = linhas.filter((l) => l.sm.resultado < 0);
+  const pj = linhas.map((l) => ({ comp: l.comp, div: l.sm.m.div, fat: l.sm.m.fat, saidas: l.sm.saidas, renda: l.sm.entradas, rendaEst: l.estado !== "salvo" }));
+  set("pm-hero", `<div class="rotulo">Salário dos próximos ${linhas.length} meses</div>
+    <div class="valor num pos">${brl(tl)}</div>
+    <div class="sub2">entradas ${brl(te)} · saídas ${brl(ts)} · ${te - ts >= 0 ? "sobra" : "falta"} ${brl(Math.abs(te - ts))}</div>
+    ${graficoProjecao(pj)}
+    ${legenda([["div", "Contas"], ["fat", "Cartões"], ["renda", "Entradas"]])}
+    ${neg.length ? `<div class="aviso crit">${ic("alerta")}<span>${neg.length === 1 ? "1 mês fica" : `${neg.length} meses ficam`} no negativo: ${neg.map((l) => `${compCurta(l.comp)} (${brl(l.sm.resultado)})`).join(", ")}.</span></div>`
+      : `<div class="aviso ok">${ic("ok")}<span>Todos os meses fecham no positivo com esse salário.</span></div>`}`);
+  const b = $("#pm-salvar"), nSuj = Object.keys(E.salPlano || {}).length;
+  if (b) { b.disabled = !nSuj; b.textContent = nSuj ? `Salvar ${nSuj} ${nSuj === 1 ? "mês alterado" : "meses alterados"}` : "Altere as horas para salvar"; }
+}
+
+function lerProgForm() {
+  const p = progForm(), n = (id, def) => { const el = $(id); if (!el) return def; const v = lerNum(el.value); return isNaN(v) ? def : v; };
+  p.base = n("#pg-base", p.base); p.cert_pct = n("#pg-cert", p.cert_pct); p.plantao_horas = n("#pg-plantao", p.plantao_horas);
+  p.dia = Math.min(31, Math.max(1, Math.round(n("#pg-dia", p.dia)) || 5)); p.he_pct = n("#pg-hepct", p.he_pct);
+  const rb = n("#pg-rbase", 0), rd = $("#pg-rdesde")?.value || "";
+  p.reajuste = rb > 0 && rd ? { base: rb, desde: rd } : null;
+  document.querySelectorAll("[data-pglista]").forEach((inp) => {
+    const it = p[inp.dataset.pglista][+inp.dataset.i]; if (!it) return;
+    if (inp.dataset.campo === "valor") { const v = lerNum(inp.value); it.valor = isNaN(v) ? 0 : v; } else it.descricao = inp.value;
+  });
+  return p;
+}
+
+/** Salva vários meses de uma vez; avisa antes de trocar entradas "Salário" lançadas com outro valor. */
+function salvarMeses(lista, msg, antes) {
+  if (!lista.length) return toast("Nada para salvar");
+  const conflitos = lista.map(({ comp, dados }) => {
+    const rec = recSalario(comp), salvo = (E.todas?.sal || []).find((x) => x.competencia === comp), liq = calcSalario(dados).liquido;
+    return rec && salvo?.recebimento_id !== rec.id && Math.abs(valorRec(rec) - liq) > 0.009 ? { comp, rec, liq } : null;
+  }).filter(Boolean);
+  const go = () => executar(async () => {
+    if (antes) await antes();
+    for (const x of lista) await gravarSalarioMes(x.comp, x.dados, true);
+    E.salPlano = {}; E.salForm = null;
+  }, msg);
+  if (!conflitos.length) return go();
+  abrirFolha(`<h3>Trocar entradas já lançadas?</h3><p class="sub">Estes meses já têm uma entrada "Salário" com outro valor:</p>
+    ${conflitos.map((x) => `<div class="kv"><span>${maiusc(mesNome(x.comp))}: ${esc(x.rec.descricao)}</span><b class="num">${brl(valorRec(x.rec))} → ${brl(x.liq)}</b></div>`).join("")}
+    <button class="btn primario" id="f-ok">Salvar ${lista.length} ${lista.length === 1 ? "mês" : "meses"}</button><button class="btn" data-fechar>Cancelar</button>`);
+  $("#f-ok").onclick = go;
+}
+
+document.addEventListener("input", (ev) => {
+  const t = ev.target;
+  if (t.dataset?.pmcampo) {
+    E.salPlano ||= {};
+    const comp = t.dataset.comp, d = (E.salPlano[comp] ||= clone(dadosPlanoMes(comp).dados));
+    const v = lerNum(t.value); d[t.dataset.pmcampo] = isNaN(v) ? 0 : v;
+    return atualizarPlanoMeses();
+  }
+  if (t.closest?.("#pm-prog")) lerProgForm();
+});
+document.addEventListener("toggle", (ev) => { if (ev.target.id === "pm-prog") E.progAberta = ev.target.open; }, true);
+document.addEventListener("click", (ev) => {
+  const t = ev.target.closest("[data-segsal],[data-saln],[data-slmes],#pm-salvar,#pm-tudo,#pg-aplicar,[data-pgadd],[data-pgrem]");
+  if (!t) return;
+  if (t.dataset.segsal) { E.segSal = t.dataset.segsal; window.scrollTo(0, 0); return render(); }
+  if (t.dataset.saln) { E.salN = +t.dataset.saln; return render(); }
+  if (t.dataset.slmes) {
+    const comp = t.dataset.slmes;
+    if (E.salPlano?.[comp]) { E.salForm = { comp, salvo: false, dados: clone(E.salPlano[comp]) }; }
+    E.segSal = "mes"; E.comp = comp; window.scrollTo(0, 0); return carregar();
+  }
+  if (t.id === "pm-salvar") return salvarMeses(Object.entries(E.salPlano || {}).map(([comp, dados]) => ({ comp, dados })), "Meses salvos ✔");
+  if (t.id === "pm-tudo") return salvarMeses(mesesPlano().map((comp) => ({ comp, dados: clone(dadosPlanoMes(comp).dados) })), "Salários salvos como entradas ✔");
+  if (t.id === "pg-aplicar") {
+    const p = lerProgForm();
+    if (!(p.base > 0)) return toast("Informe o salário");
+    const prog = { ...clone(p), extras: limpaVar(p.extras), descontos: limpaVar(p.descontos) };
+    const sobrescrever = $("#pg-sobrescrever").checked, salvos = new Set((E.todas?.sal || []).map((x) => x.competencia));
+    const lista = mesesPlano().filter((c) => sobrescrever || !salvos.has(c)).map((comp) => ({ comp, dados: dadosDoPrograma(prog, comp) }));
+    if (!lista.length) return executar(() => salvarPlano("salario_programa", prog), "Programação salva (todos os meses já estavam salvos)");
+    E.progForm = null;
+    return salvarMeses(lista, `Programação aplicada a ${lista.length} ${lista.length === 1 ? "mês" : "meses"} ✔`, () => salvarPlano("salario_programa", prog));
+  }
+  const p = lerProgForm();
+  if (t.dataset.pgadd) p[t.dataset.pgadd].push({ descricao: "", valor: 0 });
+  if (t.dataset.pgrem) { const [k, i] = t.dataset.pgrem.split(":"); p[k].splice(+i, 1); }
+  $("#pg-extras").innerHTML = linhasVar(p.extras, "extras", "pg");
+  $("#pg-descontos").innerHTML = linhasVar(p.descontos, "descontos", "pg");
+  if (t.dataset.pgadd) { const ins = document.querySelectorAll(`[data-pglista="${t.dataset.pgadd}"][data-campo="descricao"]`); ins[ins.length - 1]?.focus(); }
+});
 
 /* ------------------------------------------------------------------ aba Guardado */
 const TIPOS_GUARDADO = [["CAIXINHA", "Caixinha / cofrinho"], ["POUPANCA", "Poupança"], ["CDB", "CDB / RDB"], ["LCI_LCA", "LCI / LCA"], ["TESOURO", "Tesouro Direto"],
