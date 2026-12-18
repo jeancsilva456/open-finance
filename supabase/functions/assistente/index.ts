@@ -214,7 +214,15 @@ Deno.serve(async (req: Request) => {
         systemInstruction: { parts: [{ text: `${INSTRUCOES(hoje)}\n\n=== DADOS ===\n${await contexto(db, corpo.derivados)}` }] },
         contents: msgs,
         tools: [{ functionDeclarations: FUNCOES }],
-        generationConfig: { temperature: 0.3, maxOutputTokens: 2048 },
+        generationConfig: { temperature: 0.3, maxOutputTokens: 8192 },
+      };
+      // modelos que "pensam" gastam o limite de saída antes de escrever: pensamento curto (Gemini 3+: nível; 2.5: orçamento)
+      const pedidoPara = (m: string) => ({ ...pedido, generationConfig: { ...pedido.generationConfig,
+        ...(/gemini-[3-9]/.test(m) ? { thinkingConfig: { thinkingLevel: "low" } } : /2\.5/.test(m) ? { thinkingConfig: { thinkingBudget: 512 } } : {}) } });
+      const chamar = async (m: string, corpoReq: Json, ms: number) => {
+        const t = await gemini(key, m, corpoReq, ms);
+        if (!t.ok && t.status === 400 && /thinking/i.test(t.j?.error?.message ?? "")) return gemini(key, m, { ...corpoReq, generationConfig: pedido.generationConfig }, ms);
+        return t;
       };
       let lista: string[] = [];
       try { lista = JSON.parse(await cfg(db, "gemini_modelos") || "[]"); } catch { /* recalcula */ }
@@ -225,7 +233,7 @@ Deno.serve(async (req: Request) => {
       for (const [i, m] of fila.slice(0, 6).entries()) {
         const resta = inicio + 125000 - Date.now();  // a função tem ~150 s no plano grátis
         if (resta < 12000) break;
-        const t = await gemini(key, m, pedido, Math.min(i === 0 ? 35000 : 25000, resta - 5000));
+        const t = await chamar(m, pedidoPara(m), Math.min(i === 0 ? 35000 : 25000, resta - 5000));
         if (t.ok) {
           r = t;
           if (m !== modelo) { modelo = m; await salvarCfg(db, "gemini_modelo", m); }  // passa a usar o que respondeu
@@ -236,12 +244,24 @@ Deno.serve(async (req: Request) => {
         if (t.status === 404) await salvarCfg(db, "gemini_modelos", JSON.stringify(lista.filter((x) => x !== m)));
       }
       if (!r.ok) return resp(r.status === 429 ? 429 : TEMPORARIO.includes(r.status) ? 503 : 502, { erro: erroGoogle(r.status, r.j) });
-      const partes = r.j?.candidates?.[0]?.content?.parts ?? [];
-      const texto = partes.filter((p: Json) => p.text && !p.thought).map((p: Json) => p.text).join("").trim();
+      const textoDe = (ps: Json[]) => ps.filter((p: Json) => p.text && !p.thought).map((p: Json) => p.text).join("");
+      const partes: Json[] = [...(r.j?.candidates?.[0]?.content?.parts ?? [])];
+      let texto = textoDe(partes), motivo = r.j?.candidates?.[0]?.finishReason;
+      // resposta cortada pelo limite: pede a continuação (até 2 vezes, dentro do tempo da função)
+      for (let k = 0; k < 2 && motivo === "MAX_TOKENS" && texto.trim() && inicio + 125000 - Date.now() > 20000; k++) {
+        const c = await chamar(modelo, { ...pedidoPara(modelo), contents: [...msgs, { role: "model", parts: [{ text: texto }] },
+          { role: "user", parts: [{ text: "Continue exatamente de onde parou, sem repetir nada do que já escreveu." }] }] },
+          Math.min(35000, inicio + 125000 - Date.now() - 5000));
+        if (!c.ok) break;
+        const p2 = c.j?.candidates?.[0]?.content?.parts ?? [];
+        partes.push(...p2.filter((p: Json) => p.functionCall));
+        texto += textoDe(p2); motivo = c.j?.candidates?.[0]?.finishReason;
+      }
+      texto = texto.trim();
+      if (motivo === "MAX_TOKENS" && texto) texto += "\n\n_(A resposta ficou longa e foi cortada. Escreva \"continue\" para ver o resto.)_";
       const acoes = partes.filter((p: Json) => p.functionCall).map((p: Json) => ({ tipo: p.functionCall.name, args: p.functionCall.args ?? {} }))
         .filter((a: Json) => FUNCOES.some((f) => f.name === a.tipo));
-      const motivo = r.j?.candidates?.[0]?.finishReason;
-      return resp(200, { texto: texto || (acoes.length ? "Confira e confirme:" : motivo === "SAFETY" ? "Não consegui responder a isso." : "Sem resposta, tente reformular."), acoes, modelo });
+      return resp(200, { texto: texto || (acoes.length ? "Confira e confirme:" : motivo === "SAFETY" ? "Não consegui responder a isso." : "Sem resposta, tente reformular."), acoes, modelo, fim: motivo });
     }
     return resp(400, { erro: "ação inválida" });
   } catch (e: any) {
