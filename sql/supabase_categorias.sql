@@ -12,3 +12,8 @@
 -- com triggers que fazem o ajuste do usuário prevalecer sobre o que a sincronização gravar.
 
 -- (Removido em 12/2026: o canal ntfy foi substituído pelo Pushover; enviar_ntfy e status_ntfy não existem mais.)
+
+-- Migrations "estimar_fechamento_cartoes" (+ peso_recente, desempate): contas_conectadas.fech_gap/fech_gap_min/fech_gap_max/
+-- fech_conf/fech_amostras/fech_erros e função estimar_fechamento_cartoes(), que deduz o fechamento de cada cartão do
+-- Open Finance pelas compras à vista (a Pluggy não informa). Cron "fechamento-cartoes" às 08h20 (depois da sincronização).
+-- Melhor dia de compra = dia seguinte ao fechamento. dia_fechamento informado pelo usuário tem prioridade.

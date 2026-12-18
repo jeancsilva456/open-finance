@@ -815,37 +815,58 @@ const comDia = (ano, mes0, dia) => iso(new Date(ano, mes0, Math.min(dia, new Dat
 const difD = (a, b) => Math.round((new Date(b + "T12:00:00") - new Date(a + "T12:00:00")) / 864e5);
 
 /** Dia de vencimento e de fechamento do cartão (fechamento estimado 7 dias antes, se o banco não informa). */
+/* ---- ciclo do cartão: fechamento = último dia de compra que entra na fatura; melhor dia de compra = o dia seguinte ---- */
+/** Vencimento e fechamento: informado pelo usuário (dia_fechamento), estimado pelas compras (fech_gap = dias antes do vencimento) ou padrão (7 dias). */
 function ciclosCartao(c) {
+  if (!c) return null;
   const fats = (E.todas?.faturas || []).filter((f) => f.conta_id === c.id && f.data_vencimento).sort((a, b) => b.data_vencimento.localeCompare(a.data_vencimento));
   const V = num(c.dia_vencimento) || (fats[0] ? +fats[0].data_vencimento.slice(8, 10) : 0);
   if (!V) return null;
-  const comFech = fats.find((f) => f.data_fechamento);
-  const F = num(c.dia_fechamento) || (comFech ? +comFech.data_fechamento.slice(8, 10) : ((V - 7 + 30) % 30) || 30);
-  return { V, F, estimado: !c.dia_fechamento && !comFech };
+  if (num(c.dia_fechamento)) return { V, F: num(c.dia_fechamento), fonte: "informado", seguro: true };
+  if (c.fech_gap != null) return { V, gap: num(c.fech_gap), fonte: c.fech_conf ? "compras" : "estimado", seguro: !!c.fech_conf,
+    min: num(c.fech_gap_min), max: num(c.fech_gap_max) };
+  return { V, gap: 7, fonte: "padrão", seguro: false };
 }
-/** Vencimento da fatura em que cai uma compra feita na data (no dia do fechamento já vai para a fatura seguinte). */
-function vencDaCompra(c, data) {
-  const d = ciclosCartao(c);
+const CICLO_PADRAO = { V: 10, gap: 7, fonte: "padrão", seguro: false };
+/** Fechamento e vencimento da fatura que vence no mês (ano, mês 0-11; aceita mês fora da faixa). */
+function faturaDoMes(d, ano, mes0) {
+  const venc = comDia(ano, mes0, d.V);
+  return { venc, fech: d.F ? comDia(ano, d.F < d.V ? mes0 : mes0 - 1, d.F) : addDias(venc, -d.gap) };
+}
+/** Fatura em que cai uma compra feita na data: até o dia do fechamento entra nela; depois, na seguinte. */
+function faturaDaCompra(c, data, d = ciclosCartao(c)) {
   if (!d) return null;
   const [a, m] = data.split("-").map(Number);
-  let fech = comDia(a, m - 1, d.F);
-  if (data >= fech) { const [fa, fm] = fech.split("-").map(Number); fech = comDia(fa, fm, d.F); }
-  const [fa, fm] = fech.split("-").map(Number);
-  let venc = comDia(fa, fm - 1, d.V);
-  if (venc <= fech) venc = comDia(fa, fm, d.V);
-  return venc;
+  for (let k = -1; k <= 2; k++) { const r = faturaDoMes(d, a, m - 1 + k); if (data <= r.fech) return r; }
+  return null;
+}
+const vencDaCompra = (c, data) => faturaDaCompra(c, data)?.venc ?? null;
+/** Melhor dia de compra (dia seguinte ao fechamento) e quanto prazo dá comprar hoje ou nesse dia. */
+function melhorDiaCompra(c) {
+  const d = ciclosCartao(c);
+  if (!d) return null;
+  const hoje = hojeISO(), atual = faturaDaCompra(c, hoje, d), melhor = addDias(atual.fech, 1), fp = faturaDaCompra(c, melhor, d);
+  // fechamento incerto: o pior caso (fechamento mais tarde possível) diz se a compra de hoje pode cair na fatura atual
+  const pior = !d.seguro && d.min ? faturaDaCompra(c, hoje, { ...d, gap: d.min }) : atual;
+  const faixa = d.fonte === "estimado" ? d.max - d.min : 0;
+  return { ...d, melhor, dia: +melhor.slice(8, 10), diasAte: difD(hoje, melhor), fech: atual.fech,
+    hoje: { venc: atual.venc, prazo: difD(hoje, atual.venc), duvida: pior.venc !== atual.venc ? pior.venc : null },
+    noMelhor: { venc: fp.venc, prazo: difD(melhor, fp.venc) }, desconhecido: d.fonte === "padrão" || faixa > 3, faixa };
 }
 /** Melhor dia para pagar a conta no cartão, entre hoje e o vencimento da conta: o que joga mais longe. */
 function melhorOpcao(c, venc) {
   return memo(`opc:${c.id}:${venc}`, () => {
     const hoje = hojeISO(), ate = venc < hoje ? hoje : venc, d = ciclosCartao(c);
     if (!d) return null;
-    const datas = [ate];   // o próprio vencimento e cada dia de fechamento até lá
+    const datas = [ate];   // o próprio vencimento e cada melhor dia de compra até lá
+    let x = hoje;
     for (let k = 0; k < 8; k++) {
-      // com fechamento estimado, 2 dias de folga para garantir que caia na fatura seguinte
-      const x = comDia(+hoje.slice(0, 4), +hoje.slice(5, 7) - 1 + k, d.F + (d.estimado ? 2 : 0));
-      if (x > ate) break;
-      if (x >= hoje) datas.push(x);
+      const r = faturaDaCompra(c, x, d);
+      if (!r) break;
+      const m = addDias(r.fech, d.seguro ? 1 : 3); // fechamento estimado: 2 dias de folga para garantir a fatura seguinte
+      if (m > ate) break;
+      if (m >= hoje) datas.push(m);
+      x = addDias(r.fech, 1);
     }
     let best = null;
     for (const p of datas) { const v = vencDaCompra(c, p); if (v && (!best || v > best.fatura || (v === best.fatura && p > best.pagarEm))) best = { pagarEm: p, fatura: v }; }
@@ -1133,13 +1154,44 @@ function abrirAjustes() {
     <button class="btn" data-fechar>Fechar</button>`);
 }
 
+/** Linha "melhor dia de compra" de um cartão. */
+const ddmmS = (iso) => `${dataBR(iso).slice(0, 5)} (${["dom", "seg", "ter", "qua", "qui", "sex", "sáb"][new Date(iso + "T12:00:00").getDay()]})`;
+function htmlMelhorDia(c) {
+  const md = melhorDiaCompra(c);
+  if (!md) return `<div class="melhor-dia"><span class="md-ic">${ic("calendario")}</span><div class="meio"><div class="tit">Melhor dia de compra: —</div>
+    <div class="det">Sem fatura ainda. Informe fechamento e vencimento em Ajustar.</div></div></div>`;
+  const fonte = md.fonte === "informado" ? "informado" : md.fonte === "compras" ? "pelas suas compras" : "estimado";
+  const regra = md.F ? `Fecha dia ${md.F}, vence dia ${md.V}` : `Fecha ${md.gap} dias antes do vencimento (dia ${md.V})`;
+  const hojeTxt = md.diasAte === 0 ? `<b class="pos">Hoje é o melhor dia</b>: paga só em ${dataBR(md.noMelhor.venc).slice(0, 5)} (${md.noMelhor.prazo} dias)`
+    : `Comprando hoje: paga em ${dataBR(md.hoje.venc).slice(0, 5)} (${md.hoje.prazo} dias)${md.hoje.duvida ? ` ou já em ${dataBR(md.hoje.duvida).slice(0, 5)}` : ""}`;
+  return `<div class="melhor-dia ${md.desconhecido ? "incerto" : ""}"><span class="md-ic">${ic("calendario")}</span><div class="meio">
+    <div class="tit">Melhor dia de compra: <b>${md.desconhecido ? "~" : ""}${ddmmS(md.melhor)}</b> <span class="pill ${md.fonte === "estimado" || md.fonte === "padrão" ? "previsto" : "pago"}">${fonte}</span></div>
+    <div class="det">${hojeTxt}. No melhor dia, paga em ${dataBR(md.noMelhor.venc).slice(0, 5)} (${md.noMelhor.prazo} dias).</div>
+    <div class="det">${regra}${md.desconhecido ? ". Poucas compras para confirmar: veja o fechamento no app do banco e informe em Ajustar" : ""}.</div></div></div>`;
+}
+/** Qual cartão dá mais prazo para uma compra feita hoje (só cartões com limite disponível). */
+function cardUsarHoje(cs) {
+  const l = cs.filter((c) => c.disp == null || c.disp > 0).map((c) => ({ c, md: melhorDiaCompra(c) })).filter((x) => x.md)
+    .map((x) => ({ ...x, prazo: x.md.hoje.duvida ? difD(hojeISO(), x.md.hoje.duvida) : x.md.hoje.prazo }))
+    .sort((a, b) => b.prazo - a.prazo || (b.c.disp ?? 0) - (a.c.disp ?? 0));
+  if (!l.length) return "";
+  const prox = [...l].filter((x) => x.md.diasAte > 0 && !x.md.desconhecido).sort((a, b) => a.md.diasAte - b.md.diasAte)[0];
+  return `<div class="card">${cab("calendario", "Qual cartão usar hoje", `<span class="mini">mais prazo para pagar</span>`)}
+    <ul class="lista usar-hoje">${l.slice(0, 4).map((x, i) => `<li class="item" data-cartao="${x.c.id}">${avatar(x.c, true)}
+      <div class="meio"><div class="tit">${esc(x.c.nomeExib)}${i === 0 ? ` <span class="pill pago">melhor hoje</span>` : ""}</div>
+        <div class="det">${x.md.hoje.duvida ? `paga em ${dataBR(x.md.hoje.duvida).slice(0, 5)} ou ${dataBR(x.md.hoje.venc).slice(0, 5)} (fechamento a confirmar)` : `paga em ${dataBR(x.md.hoje.venc).slice(0, 5)}`}${x.c.disp != null ? ` · disponível ${brl(x.c.disp)}` : ""}</div></div>
+      <div class="dir"><div class="v num ${i === 0 ? "pos" : ""}">${x.prazo} dias</div></div></li>`).join("")}</ul>
+    ${prox ? `<p class="mini">Próxima virada: ${esc(prox.c.nomeExib)} em ${ddmmS(prox.md.melhor)}: a partir desse dia, as compras nele vão para ${dataBR(prox.md.noMelhor.venc).slice(0, 5)}.</p>` : ""}
+  </div>`;
+}
+
 function rCartoes(el) {
   if (E.cartaoSel != null) return rCartaoDetalhe(el);
   const cs = cartoes();
   const novo = `<button class="btn" data-novocartao>+ Adicionar cartão manual</button>
     <p class="mini" style="text-align:center">Para cartões que não estão conectados pela Pluggy.</p>`;
   if (!cs.length) { el.innerHTML = `<div class="card vazio">Nenhum cartão ainda.</div>` + novo; return; }
-  el.innerHTML = cs.map((c) => {
+  el.innerHTML = cardUsarHoje(cs) + cs.map((c) => {
     const fat = E.d.faturas.filter((f) => f.conta_id === c.id);
     const alto = c.uso != null && c.uso >= LIMIAR_CARTAO;
     const minhas = (E.todas?.faturas || []).filter((f) => f.conta_id === c.id && num(f.valor_total) > 0);
@@ -1158,6 +1210,7 @@ function rCartoes(el) {
         <div class="mini">Pagamento mínimo<b class="num">${c.pagamento_minimo != null ? brl(c.pagamento_minimo) : "—"}</b></div>
       </div>
       ${alto ? `<div class="aviso alerta">Acima de ${pct(LIMIAR_CARTAO)} do limite: segure novas compras neste cartão.</div>` : ""}`}
+      ${htmlMelhorDia(c)}
       <ul class="lista" style="margin-top:12px">${fat.map((f) => `
         <li class="item"><div class="meio"><div class="tit">Fatura de ${compTitulo(E.comp)}</div>
         <div class="det">vence ${dataBR(f.data_vencimento)} · <span class="pill ${f.status}">${f.status}</span></div></div>
@@ -1197,7 +1250,8 @@ function rCartaoDetalhe(el) {
       <div class="det">${c.manual ? "cartão manual" : "Open Finance"}${c.dia_vencimento ? ` · vence dia ${c.dia_vencimento}` : ""}</div></div></div>
       ${c.total != null ? `<div class="grade3"><div class="mini">Disponível<b class="num">${brl(c.disp)}</b></div>
         <div class="mini">Usado<b class="num">${brl(c.usado)}</b></div><div class="mini">Limite<b class="num">${brl(c.total)}</b></div></div>
-        ${barra(c.uso, LIMIAR_CARTAO)}` : ""}</div>
+        ${barra(c.uso, LIMIAR_CARTAO)}` : ""}
+      ${htmlMelhorDia(c)}</div>
     <div class="seg"><button data-segcartao="faturas" class="${seg === "faturas" ? "ativo" : ""}">Lançamentos</button>
       <button data-segcartao="parcelados" class="${seg === "parcelados" ? "ativo" : ""}">Parcelados (${parcs.filter((p) => p.restantes > 0).length})</button></div>
     <div class="card">${corpo}</div>`;
@@ -1536,33 +1590,20 @@ function pedirRecebimento(id) {
 const v2 = (n) => (n == null ? "" : String(num(n).toFixed(2)).replace(".", ","));
 
 /** Dia de fechamento/vencimento do cartão: informado > fatura mais recente > padrão. */
-function diasCartao(c) {
-  const ult = (E.todas?.faturas || []).filter((f) => f.conta_id === c.id && f.data_vencimento)
-    .sort((a, b) => b.data_vencimento.localeCompare(a.data_vencimento))[0];
-  const venc = c.dia_vencimento || (ult ? +ult.data_vencimento.slice(8, 10) : 10);
-  const fech = c.dia_fechamento || (((venc - 8 + 31) % 31) + 1);
-  return { venc, fech, estimado: !c.dia_vencimento || !c.dia_fechamento };
-}
 function naData(iso, d) {
   const ult = new Date(+iso.slice(0, 4), +iso.slice(5, 7), 0).getDate();
   return `${iso.slice(0, 7)}-${String(Math.min(d, ult)).padStart(2, "0")}`;
 }
-/** Fechamento e vencimento da fatura em que cai uma compra feita em dataISO. */
-function faturaDaData(dataISO, dias) {
-  let fech = naData(dataISO, dias.fech);
-  if (dataISO > fech) fech = naData(addMeses(dataISO.slice(0, 8) + "01", 1), dias.fech);
-  const mesVenc = dias.venc > dias.fech ? fech : addMeses(fech.slice(0, 8) + "01", 1);
-  return { fech, venc: naData(mesVenc, dias.venc) };
-}
-
 function formCartao(c) {
-  const d = c ? diasCartao(c) : { venc: "", fech: "" };
+  const ci = c ? ciclosCartao(c) : null, fa = ci ? faturaDaCompra(c, hojeISO(), ci) : null;
+  const d = { venc: ci?.V ?? "", fech: ci?.F ?? (fa ? +fa.fech.slice(8, 10) : "") };
   return `
     <label>Nome do cartão<input id="c-nome" value="${esc(c?.nomeExib || "")}" ${c && !c.manual ? "disabled" : ""} placeholder="Ex.: Nubank, Inter, Bradesco Elo"></label>
     <div class="linha2"><label>Limite total<input id="c-total" inputmode="decimal" value="${v2(c?.total)}" placeholder="0,00"></label>
     <label>Disponível${c?.manual || !c ? " (opcional)" : ""}<input id="c-disp" inputmode="decimal" value="${c?.manual ? v2(c.limite_disponivel) : v2(c?.disp)}" placeholder="${c?.manual || !c ? "calcula sozinho" : "0,00"}"></label></div>
     <div class="linha2"><label>Dia do fechamento<input id="c-fech" type="number" min="1" max="31" value="${c?.dia_fechamento ?? ""}" placeholder="${d.fech}"></label>
-    <label>Dia do vencimento<input id="c-venc" type="number" min="1" max="31" value="${c?.dia_vencimento ?? ""}" placeholder="${d.venc}"></label></div>`;
+    <label>Dia do vencimento<input id="c-venc" type="number" min="1" max="31" value="${c?.dia_vencimento ?? ""}" placeholder="${d.venc}"></label></div>
+    <p class="mini">Fechamento = último dia de compra que entra na fatura (o banco mostra como "melhor dia de compra" o dia seguinte).${c && !c.manual && !c.dia_fechamento ? " Vazio = o app estima pelas suas compras." : ""}</p>`;
 }
 const lerDia = (sel) => { const n = parseInt($(sel).value); return n >= 1 && n <= 31 ? n : null; };
 
@@ -1626,9 +1667,9 @@ const CATEGORIAS = ["Supermercado", "Alimentação", "Compras", "Combustível", 
 
 function pedirCompra(id) {
   const c = cartoes().find((x) => String(x.id) === String(id));
-  const d = diasCartao(c);
+  const d = ciclosCartao(c) || CICLO_PADRAO, md = melhorDiaCompra(c);
   abrirFolha(`<h3>Lançar compra — ${esc(c.nomeExib)}</h3>
-    <p class="sub">Fecha dia ${d.fech}, vence dia ${d.venc}${d.estimado ? " (estimado — ajuste em \"Ajustar cartão\")" : ""}.</p>
+    <p class="sub">${md ? `Melhor dia de compra: ${dataBR(md.melhor).slice(0, 5)} · vence dia ${d.V}${d.seguro ? "" : " (fechamento estimado — ajuste em \"Ajustar\")"}` : "Sem fatura ainda: informe fechamento e vencimento em \"Ajustar\"."}.</p>
     <label>Descrição<input id="p-desc" placeholder="Ex.: Geladeira Magalu"></label>
     <div class="linha2"><label>Valor (R$)<input id="p-valor" inputmode="decimal" placeholder="0,00"></label>
     <label>Data da compra<input id="p-data" type="date" value="${hojeISO()}"></label></div>
@@ -1641,7 +1682,7 @@ function pedirCompra(id) {
     try {
       const n = Math.max(1, parseInt($("#p-parc").value) || 1), v = parseValor($("#p-valor").value || "0");
       const parc = $("#p-modo").value === "total" ? cent(v / n) : v;
-      const f = faturaDaData($("#p-data").value || hojeISO(), d);
+      const f = faturaDaCompra(c, $("#p-data").value || hojeISO(), d);
       $("#p-prev").textContent = v > 0 ? `${n > 1 ? `${n}x de ${brl(parc)}` : brl(parc)} · 1ª parcela na fatura que vence em ${dataBR(f.venc)}` : "";
     } catch { $("#p-prev").textContent = ""; }
   };
@@ -1657,12 +1698,12 @@ function pedirCompra(id) {
 }
 
 async function lancarCompra(c, { desc, data, n, parcela, cat }) {
-  const dias = diasCartao(c), base = faturaDaData(data, dias), hoje = hojeISO(), grupo = uuid();
+  const d = ciclosCartao(c) || CICLO_PADRAO, base = faturaDaCompra(c, data, d), hoje = hojeISO(), grupo = uuid();
+  const [ba, bm] = base.venc.split("-").map(Number);
   const existentes = new Map((E.todas?.faturas || []).filter((f) => f.conta_id === c.id).map((f) => [f.competencia, f.id]));
   const linhas = [];
   for (let i = 0; i < n; i++) {
-    const venc = naData(addMeses(base.venc.slice(0, 8) + "01", i), dias.venc);
-    const fech = naData(addMeses(base.fech.slice(0, 8) + "01", i), dias.fech);
+    const { venc, fech } = faturaDoMes(d, ba, bm - 1 + i);
     const comp = venc.slice(0, 7);
     let fid = existentes.get(comp);
     if (!fid) {

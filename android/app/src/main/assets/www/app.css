@@ -522,3 +522,14 @@ i.deb, .leg i.deb { background: var(--c-deb); }
 .dicas { margin: 4px 0 0; padding-left: 18px; font-size: 13.5px; line-height: 1.45; color: var(--txt); }
 .dicas li { margin: 6px 0; }
 .dicas li::marker { color: var(--pri); }
+
+/* melhor dia de compra */
+.melhor-dia { display: flex; gap: 10px; align-items: flex-start; margin-top: 12px; padding: 10px 12px; border-radius: 12px;
+  background: color-mix(in srgb, var(--pri) 8%, transparent); }
+.melhor-dia.incerto { background: var(--trilho); }
+.melhor-dia .meio { flex: 1; min-width: 0; }
+.melhor-dia .tit { font-size: 14px; }
+.melhor-dia .det { font-size: 12px; color: var(--sub); margin-top: 2px; }
+.md-ic { color: var(--pri); flex: 0 0 auto; padding-top: 1px; }
+.md-ic .ic { width: 18px; height: 18px; }
+.usar-hoje .item { cursor: pointer; }
