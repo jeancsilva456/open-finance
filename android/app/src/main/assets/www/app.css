@@ -155,7 +155,6 @@ summary { font-size: 14px; color: var(--sub); cursor: pointer; }
 /* Detalhe do cartão */
 .voltar { border: 0; background: transparent; color: var(--pri); font-weight: 600; font-size: 15px; padding: 4px 0 12px; }
 .acoes { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
-.fatura-item { cursor: pointer; }
 .compras { list-style: none; background: var(--bg); border-radius: 12px; padding: 4px 12px 10px; margin: 0 0 8px; }
 .compra { display: flex; gap: 10px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--linha); }
 .compra:last-of-type { border-bottom: 0; }
@@ -184,9 +183,6 @@ input:disabled { opacity: .6; }
 .busca { margin: 12px 0 8px; }
 .resumo-lanc { display: flex; justify-content: space-between; font-size: 13px; color: var(--sub); margin: 4px 0 6px; }
 .resumo-lanc b { color: var(--txt); }
-.cats-mini { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
-.cats-mini span { font-size: 11px; background: var(--trilho); border-radius: 99px; padding: 3px 9px; color: var(--sub); }
-.cats-mini b { color: var(--txt); }
 .compras-lista .tab-grupo { margin: 8px -16px 0; }
 .linha-topo .dir { text-align: right; }
 .linha-topo .tit { font-weight: 700; font-size: 16px; }
@@ -200,9 +196,6 @@ li.item[data-editar] { cursor: pointer; }
 .passos { margin: 4px 0 10px; padding-left: 20px; font-size: 14px; }
 .passos li { margin: 4px 0; }
 .passos a { color: var(--pri); font-weight: 600; }
-.topico { display: flex; align-items: center; gap: 8px; background: var(--trilho); border-radius: 12px; padding: 8px 10px; }
-.topico code { flex: 1; font-size: 13px; word-break: break-all; user-select: all; }
-.topico .acao { margin: 0; }
 .aviso:not(.crit):not(.alerta) { background: color-mix(in srgb, var(--linha) 60%, transparent); margin: 0 0 10px; }
 .aviso.ok { background: color-mix(in srgb, #16a34a 14%, transparent); }
 textarea { font-size: 14px; resize: vertical; }
@@ -310,8 +303,6 @@ i.ess, .q.ess { background: var(--c-ess); } i.est, .q.est { background: var(--c-
 .p-ic { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; flex: 0 0 auto;
   background: color-mix(in srgb, var(--c-sobra) 15%, transparent); color: var(--pos); }
 .p-ic .ic { width: 18px; height: 18px; }
-.dicas-corte { margin: 10px 0 0; padding-left: 18px; font-size: 14px; color: var(--sub); }
-.dicas-corte li { margin: 4px 0; }
 .chips-meta { display: flex; gap: 8px; margin: 12px 0 4px; }
 .chips-meta button { flex: 1; border: 1px solid var(--linha); background: transparent; border-radius: 10px; padding: 7px; font-size: 13px; font-weight: 600; color: var(--sub); }
 .chips-meta button.ativo { border-color: var(--pri); color: var(--pri); background: color-mix(in srgb, var(--pri) 10%, transparent); }

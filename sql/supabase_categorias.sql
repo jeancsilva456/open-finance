@@ -11,5 +11,4 @@
 -- Migration "ajustes_manuais_valores": faturas_cartao.valor_manual e transacoes_cartao.{valor,categoria,estabelecimento}_manual
 -- com triggers que fazem o ajuste do usuário prevalecer sobre o que a sincronização gravar.
 
--- Migrations "alertas_push", "enviar_ntfy_pelo_banco", "status_ntfy": canal ntfy em config_interna,
--- envio das notificações pelo banco (pg_net) para não esbarrar na cota compartilhada do ntfy.sh.
+-- (Removido em 12/2026: o canal ntfy foi substituído pelo Pushover; enviar_ntfy e status_ntfy não existem mais.)

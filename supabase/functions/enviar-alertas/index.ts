@@ -1,9 +1,9 @@
-// Motor de alertas -> push no celular via Pushover. Versão Edge Function de financas/alertas.py.
+// Motor de alertas -> push no celular via Pushover.
 // Chamada por pg_cron (x-cron-token) ou pelo app (JWT do usuário autorizado).
 // corpo: { "modo": "rotina" | "teste" | "simular" | "cobranca" | "semanal", "simular"?: true }
 // semanal: toda segunda, resumo da semana (gastos, categorias, orçamento, o que vence e como está o mês).
 // cobranca: a cada 2h, lembra tudo que venceu (hoje ou antes) e ainda não foi marcado como pago.
-// Canal: Pushover (config_interna pushover_token/pushover_user ou secrets); ntfy só enquanto o Pushover não estiver configurado.
+// Canal: Pushover (config_interna pushover_token/pushover_user ou secrets).
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
 
 type Json = Record<string, any>;
@@ -242,7 +242,7 @@ async function carregarPushover(db: SupabaseClient) {
   PO.user = limpa(Deno.env.get("PUSHOVER_USER")) || limpa(cfg.pushover_user);
 }
 
-// Pushover: canal principal quando configurado (limite por aplicação, não por IP)
+// Pushover: canal único de notificação (limite por aplicação, não por IP)
 async function enviarPushover(a: Msg) {
   const { token, user } = PO;
   const r = await fetch("https://api.pushover.net/1/messages.json", {
@@ -257,24 +257,12 @@ async function enviarPushover(a: Msg) {
   }
 }
 
-// ntfy pelo banco (pg_net): os IPs compartilhados das Edge Functions estouram a cota diária do ntfy.sh
-async function enviarNtfy(db: SupabaseClient, a: Msg) {
-  const id = await chk(db.rpc("enviar_ntfy", { p_titulo: a.titulo, p_msg: a.msg, p_prioridade: a.prioridade, p_tags: a.tags }));
-  for (let i = 0; i < 12; i++) {
-    await new Promise((r) => setTimeout(r, 1000));
-    const st = await chk(db.rpc("status_ntfy", { p_id: id }));
-    if (st?.status && st.status < 400) return;
-    if (st?.status >= 400 || st?.erro) throw new Error(`ntfy ${st.status ?? ""}: ${st.erro ?? ""}`.trim());
-  }
-}
-
 const temPushover = () => !!(PO.token && PO.user);
 
-/** Pushover é o canal único quando configurado; o ntfy só é usado enquanto o Pushover não estiver configurado. */
-async function enviarPush(db: SupabaseClient, a: Msg): Promise<string> {
-  if (temPushover()) { await enviarPushover(a); return "pushover"; }
-  await enviarNtfy(db, a);
-  return "ntfy";
+async function enviarPush(_db: SupabaseClient, a: Msg): Promise<string> {
+  if (!temPushover()) throw new Error("Pushover não configurado (config_interna pushover_token/pushover_user)");
+  await enviarPushover(a);
+  return "pushover";
 }
 
 function chaveAdmin(): string {
@@ -308,7 +296,7 @@ Deno.serve(async (req: Request) => {
     if (corpo.modo === "teste") {
       const comp = hojeSP().slice(0, 7);
       const { entradas, saidas } = await resumoMes(db, comp);
-      const t = { titulo: temPushover() ? "✅ Pushover conectado" : "✅ Notificações funcionando", prioridade: 3, tags: ["white_check_mark"],
+      const t = { titulo: "✅ Pushover conectado", prioridade: 3, tags: ["white_check_mark"],
         msg: `Você vai receber aqui os alertas de vencimento, atraso, déficit e limite.\n` +
           `${mesNome(comp)}: entradas ${brl(entradas)} · saídas ${brl(saidas)}` };
       const canal = await enviarPush(db, t);
