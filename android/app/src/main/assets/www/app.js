@@ -803,6 +803,106 @@ function rPainel(el) {
 }
 
 /* ------------------------------------------------------------------ aba Resumo: os quatro números do dia a dia */
+/** Mercado e combustível até o próximo salário: limites do orçamento (ou a média dos últimos meses), por dia. */
+const RE_DIA_A_DIA = /mercado|combust/i;
+function diaADia() {
+  return memo("diaadia", () => {
+    const lim = E.plan?.orcamentos || {}, ms = mediasCategoria(), hc = hojeComp();
+    const cats = [...new Set([...Object.keys(lim), ...ms.map((m) => m.cat)])].filter((c) => RE_DIA_A_DIA.test(c));
+    const itens = cats.map((cat) => {
+      const mensal = num(lim[cat]) > 0 ? num(lim[cat]) : ms.find((m) => m.cat === cat)?.media || 0;
+      return { cat, mensal, fonte: num(lim[cat]) > 0 ? "limite" : "média", gastoMes: gastosCarregados(hc) ? gastosDoMes(hc).porCat[cat] || 0 : 0 };
+    }).filter((i) => i.mensal > 0);
+    /** quanto falta gastar entre de e ate (no mês atual, o que resta do limite) */
+    const entre = (de, ate) => {
+      let tot = 0;
+      for (const i of itens) {
+        let d = de;
+        while (d <= ate) {
+          const comp = d.slice(0, 7), fim = fimDoMes(d) < ate ? fimDoMes(d) : ate, diasMes = +fimDoMes(d).slice(8, 10);
+          const dias = difD(d, fim) + 1;
+          if (comp === hc) tot += Math.max(0, i.mensal - i.gastoMes) * dias / (difD(d, fimDoMes(d)) + 1);
+          else tot += i.mensal * dias / diasMes;
+          d = addDias(fim, 1);
+        }
+      }
+      return cent(tot);
+    };
+    return { itens, mensal: cent(soma(itens, (i) => i.mensal)), entre };
+  });
+}
+/** Cartão para o dia a dia: o que joga a maior parte das compras para depois do próximo salário e tem limite. */
+function cartaoDiaADia(de, ate, total) {
+  const dias = difD(de, ate) + 1, porDia = total / dias;
+  return cartoes().filter((c) => c.disp != null && c.disp > 0 && num(c.total) > 1 && ciclosCartao(c)).map((c) => {
+    let agora = 0;
+    for (let k = 0; k < dias; k++) { const f = faturaDaCompra(c, addDias(de, k)); if (f && f.venc <= ate) agora += porDia; }
+    return { c, agora: cent(agora), depois: cent(total - agora), md: melhorDiaCompra(c), cabe: c.disp >= total };
+  }).sort((a, b) => (b.cabe - a.cabe) || a.agora - b.agora || b.c.disp - a.c.disp)[0] || null;
+}
+/** Recomendação do mês: quanto guardar e se o mercado/combustível vai no dinheiro ou no cartão. */
+function planoMes() {
+  return memo("planoMes", () => {
+    const { agora: ag, ciclos } = ciclosSalario(2), dd = diaADia(), r = reserva();
+    if (ag.sobra == null) return null;
+    const prox = ciclos[0];
+    const vidaAgora = dd.entre(ag.de, ag.ate);
+    const vidaProx = prox ? dd.entre(prox.de, prox.ate) : 0;
+    const colchao = cent(Math.max(500, vidaAgora * 0.15));
+    // próximo salário: o que sobra dele pagando as contas já conhecidas, as fixas projetadas e o dia a dia dele
+    const livreProx = prox ? cent(prox.sobra - prox.proj.total - vidaProx) : 0;
+    const reforco = cent(Math.max(0, -livreProx)); // se o próximo salário não fecha, esta sobra cobre a diferença
+    const livreDinheiro = cent(ag.sobra - ag.proj.total - vidaAgora);
+    const cart = vidaAgora > 0 ? cartaoDiaADia(ag.de, ag.ate, vidaAgora) : null;
+    const livreCartao = cart ? cent(ag.sobra - ag.proj.total - cart.agora) : livreDinheiro;
+    const livreProxCartao = cart ? cent(livreProx - cart.depois) : livreProx;
+    let modo, guardar = 0, motivo;
+    if (livreDinheiro - reforco >= colchao) {
+      modo = "dinheiro";
+      guardar = Math.floor((livreDinheiro - reforco - colchao) / 50) * 50;
+      motivo = "O saldo de hoje cobre as contas e o dia a dia até o próximo salário, com folga. Pagando no Pix ou débito, o próximo salário não recebe essas compras como fatura e você vai saindo do ciclo do cartão.";
+    } else if (cart && cart.cabe && livreCartao >= colchao && livreProxCartao >= 0) {
+      modo = "cartao";
+      motivo = `O saldo de hoje não cobre tudo com folga. No ${nomeCartao(cart.c)}, ${brl(cart.depois)} das compras vão para faturas pagas pelo salário de ${ddmm(prox.sal.data)}, que tem espaço para elas. Pague a fatura inteira, nunca o mínimo.`;
+    } else {
+      modo = "apertado";
+      motivo = "Nem no dinheiro nem no cartão o mês fecha com folga. Segure o mercado e o combustível no mínimo e não guarde agora.";
+    }
+    const destino = `para a reserva de emergência (hoje ${brl(r.atual)})`;
+    return { ag, prox, dd, vidaAgora, vidaProx, colchao, livreProx, reforco, livreDinheiro, livreCartao, cart, modo, guardar, motivo, destino, r };
+  });
+}
+function cardsPlanoMes() {
+  const p = planoMes();
+  if (!p) return "";
+  const { ag, prox } = p, ate = ddmm(addDias(ag.ate, 1));
+  const linha = (a, b, cls = "") => `<div class="kv"><span>${a}</span><b class="num ${cls}">${b}</b></div>`;
+  const conta = `<details class="rc-det"><summary>Como calculei</summary>
+      ${linha("Sobra depois das contas lançadas", brl(ag.sobra))}
+      ${ag.proj.total ? linha("Contas fixas ainda não lançadas (projeção)", "−" + brl(ag.proj.total)) : ""}
+      ${linha(`Mercado e combustível até ${ate}${p.modo === "cartao" ? " (parte que cai antes do salário)" : ""}`, "−" + brl(p.modo === "cartao" ? p.cart.agora : p.vidaAgora))}
+      ${p.reforco ? linha(`Reforço para o salário de ${ddmm(prox.sal.data)}, que não fecha sozinho`, "−" + brl(p.reforco)) : ""}
+      ${linha("Margem para imprevistos", "−" + brl(p.colchao))}
+      ${linha("Dá para guardar", brl(p.guardar), "pos")}
+      <p class="mini">Mercado e combustível: ${p.dd.itens.map((i) => `${esc(i.cat)} ${brl(i.mensal)}/mês (${i.fonte})`).join(", ") || "sem limite nem histórico"}. No mês atual conta só o que resta do limite. Ajuste em Início › Gastos › limites.</p>
+    </details>`;
+  const guardarCard = `<div class="card resumo-card larga ${p.guardar > 0 ? "pos" : ""}">
+      <div class="rc-top"><span class="rc-ic">${ic("invest")}</span><span class="rc-tit">Guardar este mês</span></div>
+      <div class="rc-valor num">${p.guardar > 0 ? brl(p.guardar) : "R$ 0"}</div>
+      <div class="rc-linha">${p.guardar > 0 ? `Guarde logo, ${p.destino}. Separe hoje, antes de gastar.` : p.modo === "cartao" ? "Agora não: a sobra fica para pagar o mês. Guarde quando o próximo salário cair." : "Agora não: a sobra não cobre o mês com folga."}</div>
+      ${conta}</div>`;
+  const md = p.cart?.md;
+  const pagarCard = `<div class="card resumo-card larga ${p.modo === "apertado" ? "crit" : ""}">
+      <div class="rc-top"><span class="rc-ic">${ic(p.modo === "cartao" ? "cartao" : "carteira")}</span><span class="rc-tit">Mercado e combustível até ${ate}</span></div>
+      <div class="rc-valor">${p.modo === "dinheiro" ? "No dinheiro (Pix ou débito)" : p.modo === "cartao" ? `No cartão ${esc(nomeCartao(p.cart.c))}` : "No mínimo possível"}</div>
+      <div class="rc-linha">Previsto: ${brl(p.vidaAgora)} (${brl(cent(p.vidaAgora / (difD(ag.de, ag.ate) + 1)))} por dia).</div>
+      <div class="rc-linha">${esc(p.motivo)}</div>
+      ${p.modo === "cartao" && md ? `<div class="rc-linha">Melhor dia de compra: ${ddmmS(md.melhor)}. Limite disponível ${brl(p.cart.c.disp)}.</div>` : ""}
+      ${p.modo === "dinheiro" && p.cart ? `<div class="rc-linha">Se fosse no cartão (o melhor seria o ${esc(nomeCartao(p.cart.c))}), ${brl(p.cart.depois)} virariam fatura para o salário de ${ddmm(prox.sal.data)} pagar.</div>` : ""}
+    </div>`;
+  return `<div class="resumo-grade">${guardarCard}${pagarCard}</div>`;
+}
+
 function rResumo(el) {
   const hc = hojeComp(), prox = addMeses(hc + "-01", 1).slice(0, 7), np = mesNome(prox);
   const sa = saldoAgora(), ag = ciclosSalario(1).agora, g = guardado();
@@ -830,7 +930,9 @@ function rResumo(el) {
        g.itens.length ? `${g.itens.length} ${g.itens.length === 1 ? "aplicação" : "aplicações"}` : "nada guardado ainda"],
       `data-segplano="guardar"`)}
   </div>
-  <p class="mini">Toque em um card para ver os detalhes. O salário que cai no fim do mês paga as contas do mês seguinte.</p>`;
+  <h3 class="resumo-sec">Recomendação para este mês</h3>
+  ${cardsPlanoMes()}
+  <p class="mini">Toque em um card de cima para ver os detalhes. O salário que cai no fim do mês paga as contas do mês seguinte. Recomendação de organização do orçamento, não de investimento.</p>`;
 }
 
 /** Lista de contas a pagar com botão Pagar. */
@@ -2132,6 +2234,9 @@ function derivadosChat() {
       mes_atual: { mes: hc, entradas: m.entradas, saidas_total: m.saidas, resultado: m.resultado, falta_pagar: m.pend, falta_receber: m.previstas },
       saude_financeira: { nota: s.nota, rotulo: s.rotulo, fatores: s.fatores.map((f) => `${f.nome}: ${f.val}`) },
       quanto_guardar_no_mes: { sobra_base: a.base, sugerido: a.total, passos: a.passos.map((x) => `${x.txt}: ${x.v}`) },
+      recomendacao_ate_proximo_salario: (() => { const q = planoMes(); return q && { guardar: q.guardar, destino: q.destino, mercado_combustivel_previsto: q.vidaAgora,
+        pagar_dia_a_dia: q.modo === "dinheiro" ? "dinheiro (pix/débito)" : q.modo === "cartao" ? `cartão ${nomeCartao(q.cart.c)}` : "mínimo possível", motivo: q.motivo,
+        sobra_depois_contas: q.ag.sobra, projecao_fixas: q.ag.proj.total, margem: q.colchao, reforco_proximo_salario: q.reforco }; })(),
       caixa: cx && { saldo_hoje: cx.saldo, proximo_recebimento: cx.prox?.descricao ?? null, data_recebimento: cx.prox?.data_prevista ?? null,
         contas_ate_o_recebimento: cx.ateProx, previsao_fim_do_mes: cx.previsaoFim },
       reserva_emergencia: { guardado: r.informada ? r.atual : null, meta: r.meta, meses_meta: r.meses, custo_essencial_mes: r.custo },

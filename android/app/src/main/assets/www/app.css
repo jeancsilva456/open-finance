@@ -555,3 +555,9 @@ i.deb, .leg i.deb { background: var(--c-deb); }
 @media (max-width: 360px) { .resumo-grade { grid-template-columns: 1fr; } }
 .proj { color: var(--sub); font-style: italic; }
 .tab-linha.proj { opacity: .65; font-style: italic; }
+.resumo-card.larga { grid-column: 1 / -1; min-height: 0; cursor: default; }
+.resumo-card.larga .rc-valor:not(.num) { font-size: 18px; }
+.resumo-sec { font-size: 15px; margin: 18px 2px 8px; color: var(--sub); }
+.rc-det { margin-top: 6px; font-size: 13px; }
+.rc-det summary { color: var(--pri); cursor: pointer; font-weight: 600; }
+.rc-det .kv { font-size: 13px; }
