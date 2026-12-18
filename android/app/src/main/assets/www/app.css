@@ -534,3 +534,11 @@ i.deb, .leg i.deb { background: var(--c-deb); }
 .md-ic .ic { width: 18px; height: 18px; }
 .usar-hoje .item { cursor: pointer; }
 .msg-modelo { display: block; margin-top: 6px; font-size: 11px; color: var(--sub); }
+
+/* saldo agora */
+.saldo-agora .cab-v.neg { color: var(--crit, #c0392b); }
+.mov-saldo { margin: 6px 0 4px; font-size: 13px; }
+.mov-saldo summary { color: var(--sub); cursor: pointer; padding: 4px 0; }
+.mov-saldo ul { list-style: none; margin: 4px 0; padding: 0; }
+.mov-saldo li { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--linha, rgba(0,0,0,.06)); }
+.mov-saldo li small { color: var(--sub); }

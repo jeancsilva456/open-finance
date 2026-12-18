@@ -17,3 +17,7 @@
 -- fech_conf/fech_amostras/fech_erros e função estimar_fechamento_cartoes(), que deduz o fechamento de cada cartão do
 -- Open Finance pelas compras à vista (a Pluggy não informa). Cron "fechamento-cartoes" às 08h20 (depois da sincronização).
 -- Melhor dia de compra = dia seguinte ao fechamento. dia_fechamento informado pelo usuário tem prioridade.
+
+-- Migration "faturas_data_pagamento_saldo_agora": faturas_cartao.data_pagamento e forma_pagamento (preenchidas ao marcar
+-- como paga no app ou pela classificação automática do extrato). O "Saldo agora" do app soma ao saldo do banco o que foi
+-- recebido/pago depois do último dia lido do extrato; pagamentos no cartão ou entre contas próprias não mudam o saldo.

@@ -238,7 +238,7 @@ async function carregarHistorico(c) {
 
 async function carregarTodas() {
   const opc = (p) => p.catch((e) => { if (e.message === "401") throw e; return []; });
-  const [dividas, faturas, parc, receb, plan, sal, inv] = await Promise.all([
+  const [dividas, faturas, parc, receb, plan, sal, inv, ext] = await Promise.all([
     sb.get("dividas_compromissos", "order=data_vencimento.asc"),
     sb.get("faturas_cartao", "select=*,contas_conectadas(nome,instituicao)&order=data_vencimento.asc"),
     sb.get("transacoes_cartao", "select=id,estabelecimento,valor,parcela_atual,total_parcelas,data_compra,categoria," +
@@ -247,8 +247,9 @@ async function carregarTodas() {
     sb.get("planejamento", "select=chave,valor").catch((e) => { if (e.message === "401") throw e; return null; }),
     opc(sb.get("salario_mes", "order=competencia.asc")),
     opc(sb.get("investimentos", "order=saldo.desc")),
+    opc(sb.get("transacoes_conta", `select=conta_id,data,divida_id,fatura_id&data=gte.${addDias(hojeISO(), -45)}&order=data.desc&limit=3000`)),
   ]);
-  E.todas = { dividas, faturas, parc, receb, sal, inv };
+  E.todas = { dividas, faturas, parc, receb, sal, inv, ext };
   E.planLocal = !plan;
   E.plan = plan ? Object.fromEntries(plan.map((r) => [r.chave, r.valor])) : (store.get("plano", {}) || {});
   E.txFatura = {};
@@ -545,10 +546,58 @@ function cartoes() {
     return { ...c, total, disp, usado, uso: usado != null && total ? usado / total : null, nomeExib: c.nome || c.instituicao || "Cartão" };
   });
 }
-const saldoConta = () => {
+/** Saldo das contas correntes como o banco informou na última sincronização. */
+const saldoBanco = () => {
   const cc = E.d.contas.filter((c) => c.tipo === "CHECKING" && c.saldo != null);
   return cc.length ? cent(cc.reduce((s, c) => s + num(c.saldo), 0)) : null;
 };
+/** Pagamento que não tira dinheiro das contas correntes: no cartão (sai na fatura) ou entre as próprias contas. */
+const naoSaiDoSaldo = (forma) => /cart[aã]o|transfer/i.test(forma || "");
+/** Saldo agora: o do banco até o último dia lido do extrato, mais o que foi confirmado como recebido e
+ *  menos o que foi marcado como pago depois disso (o que o extrato já trouxe não entra de novo). */
+function saldoAgora() {
+  return memo("saldoAgora", () => {
+    const banco = saldoBanco();
+    if (banco == null) return null;
+    const ext = E.todas?.ext || [];
+    // extrato lido até: o último dia que o banco trouxe (o que vier depois ainda não está no saldo do banco)
+    const sync = (E.d.sync?.finalizado_em || E.d.sync?.iniciado_em || "").slice(0, 10);
+    const ate = ext.reduce((m, t) => (t.data > m ? t.data : m), "") || (sync ? addDias(sync, -1) : addDias(hojeISO(), -1));
+    const noExtrato = { div: new Set(ext.map((t) => t.divida_id).filter(Boolean)), fat: new Set(ext.map((t) => t.fatura_id).filter(Boolean)) };
+    const entradas = (E.todas?.receb || []).filter((r) => r.status === "recebido" && r.origem !== "pluggy" && !r.pluggy_tx_id && r.data_efetiva > ate)
+      .map((r) => ({ data: r.data_efetiva, desc: r.descricao, valor: valorRec(r) }));
+    const pagos = [
+      ...(E.todas?.dividas || []).filter((d) => d.status === "pago" && d.data_pagamento > ate && !noExtrato.div.has(d.id))
+        .map((d) => ({ data: d.data_pagamento, desc: d.descricao, valor: num(d.valor), forma: d.forma_pagamento, tipo: "divida", id: d.id })),
+      ...(E.todas?.faturas || []).filter((f) => f.status === "paga" && f.data_pagamento > ate && !noExtrato.fat.has(f.id))
+        .map((f) => ({ data: f.data_pagamento, desc: `Fatura ${nomeCartao(f.contas_conectadas)}`, valor: num(f.valor_manual ?? f.valor_total), forma: f.forma_pagamento, tipo: "fatura", id: f.id })),
+    ].sort((a, b) => a.data.localeCompare(b.data));
+    const saidas = pagos.filter((p) => !naoSaiDoSaldo(p.forma)), fora = pagos.filter((p) => naoSaiDoSaldo(p.forma));
+    const totE = cent(soma(entradas, (x) => x.valor)), totS = cent(soma(saidas, (x) => x.valor));
+    return { banco, ate, entradas, saidas, fora, totE, totS, valor: cent(banco + totE - totS), ajustado: entradas.length + saidas.length > 0 };
+  });
+}
+const saldoConta = () => saldoAgora()?.valor ?? saldoBanco();
+
+/** Card "Saldo agora" (Início). */
+function cardSaldoAgora() {
+  const sa = saldoAgora();
+  if (!sa) return "";
+  const linha = (x, sinal) => `<li><span>${dataBR(x.data).slice(0, 5)} · ${esc(x.desc)}${x.forma ? ` <small>(${esc(x.forma)})</small>` : ""}</span><b class="num ${sinal === "+" ? "pos" : ""}">${sinal}${brl(x.valor)}</b></li>`;
+  const cs = ciclosSalario(1), ag = cs.agora;
+  return `<div class="card saldo-agora">${cab("carteira", "Saldo agora", `<b class="num cab-v ${sa.valor < 0 ? "neg" : ""}">${brl(sa.valor)}</b>`)}
+    <div class="kv"><span>No banco (extrato lido até ${dataBR(sa.ate).slice(0, 5)})</span><b class="num">${brl(sa.banco)}</b></div>
+    ${sa.entradas.length ? `<div class="kv"><span>+ Recebido depois disso</span><b class="num pos">${brl(sa.totE)}</b></div>` : ""}
+    ${sa.saidas.length ? `<div class="kv"><span>− Pago depois disso</span><b class="num">${brl(-sa.totS)}</b></div>` : ""}
+    ${sa.entradas.length || sa.saidas.length || sa.fora.length ? `<details class="mov-saldo"><summary>${sa.entradas.length + sa.saidas.length} ${sa.entradas.length + sa.saidas.length === 1 ? "movimento" : "movimentos"}${sa.fora.length ? ` · ${sa.fora.length} fora do saldo` : ""}</summary>
+      <ul>${sa.entradas.map((x) => linha(x, "+")).join("")}${sa.saidas.map((x) => linha(x, "−")).join("")}</ul>
+      ${sa.fora.length ? `<p class="mini">Não mudam o saldo (pagos no cartão ou entre suas contas):</p><ul>${sa.fora.map((x) => linha(x, "")).join("")}</ul>` : ""}</details>` : ""}
+    ${ag && ag.total > 0 ? `<div class="kv"><span>Contas até o próximo salário${ag.ate ? ` (${dataBR(addDias(ag.ate, 1)).slice(0, 5)})` : ""}</span><b class="num">${brl(-ag.total)}</b></div>
+      <div class="kv forte"><span>${ag.sobra >= 0 ? "Sobra depois delas" : "Falta para elas"}</span><b class="num ${ag.sobra >= 0 ? "pos" : "neg"}">${brl(Math.abs(ag.sobra))}</b></div>` : ""}
+    <p class="mini">${sa.ajustado ? "Conta o que você confirmou como recebido e marcou como pago depois do último extrato. Quando o banco trouxer esses movimentos, vale o saldo do banco." : "Igual ao saldo do banco: nada foi recebido ou pago depois do último extrato."}</p>
+  </div>`;
+}
+
 const quando = (d) => (d === 0 ? "hoje" : d === 1 ? "amanhã" : d < 0 ? `há ${-d} d` : `em ${d} dias`);
 const statusEfetivo = (st, data) => (st === "pendente" && data < hojeISO() ? "atrasado" : st);
 
@@ -691,6 +740,7 @@ function rPainel(el) {
     </div>`;
 
   if (ehAtual) {
+    html += cardSaldoAgora();
     const itens = aPagar(7);
     html += `<div class="card">${cab("calendario", "A pagar · próximos 7 dias", itens.length ? `<b class="num cab-v">${brl(soma(itens, (i) => i.valor))}</b>` : "")}
       ${listaPagar(itens)}</div>`;
@@ -891,7 +941,11 @@ function faturaPrevista(c, comp) {
   const ant = fats.filter((f) => f.competencia < hc).sort((a, b) => b.competencia.localeCompare(a.competencia)).slice(0, 3);
   const media = ant.length ? soma(ant, (f) => f.valor_total) / ant.length : 0;
   const conhecido = soma(abertas, (f) => f.valor_total) + proj;
-  return { valor: cent(Math.max(conhecido, media)), venc, estimada: media > conhecido };
+  // a fatura que ainda está aberta não passa do que já tem mais o limite que sobra no cartão
+  const aberta = comp === faturaDaCompra(c, hojeISO())?.venc?.slice(0, 7);
+  const teto = aberta && c.limite_disponivel != null ? conhecido + Math.max(0, num(c.limite_disponivel)) : Infinity;
+  const valor = Math.max(conhecido, Math.min(media, teto));
+  return { valor: cent(valor), venc, estimada: valor > conhecido };
 }
 
 /** Entradas e saídas previstas, dia a dia, de hoje até o fim do 6º mês. */
@@ -1588,12 +1642,20 @@ function pedirPagamento(tipo, id) {
   const lista = tipo === "fatura" ? [...E.d.faturas, ...E.d.vencF, ...T.faturas] : [...E.d.dividas, ...E.d.vencD, ...T.dividas];
   const it = lista.find((x) => String(x.id) === String(id)) || {};
   const nome = tipo === "fatura" ? "a fatura" : `"${esc(it.descricao || "")}"`;
-  abrirFolha(`<h3>Marcar ${nome} como paga?</h3><p class="sub">${brl(tipo === "fatura" ? it.valor_total : it.valor)}</p>
-    ${tipo === "divida" ? `<label>Data do pagamento<input type="date" id="f-data" value="${hojeISO()}"></label>` : ""}
+  abrirFolha(`<h3>Marcar ${nome} como paga?</h3><p class="sub">${brl(tipo === "fatura" ? (it.valor_manual ?? it.valor_total) : it.valor)}</p>
+    <label>Data do pagamento<input type="date" id="f-data" value="${hojeISO()}"></label>
+    <label>De onde saiu o dinheiro<select id="f-forma">
+      <option value="pix">Conta corrente (Pix, boleto ou débito)</option>
+      <option value="transferência entre contas">Transferência entre minhas contas (não muda o saldo)</option>
+      ${tipo === "divida" ? `<option value="cartão de crédito">Cartão de crédito (sai na fatura)</option>` : ""}</select></label>
+    <p class="mini">O saldo agora desconta o pagamento a partir desta data, até o banco trazer o movimento no extrato.</p>
     <button class="btn primario" id="f-ok">Confirmar pagamento</button><button class="btn" data-fechar>Cancelar</button>`);
-  $("#f-ok").onclick = () => executar(() => tipo === "fatura"
-    ? sb.atualizar("faturas_cartao", `id=eq.${id}`, { status: "paga" })
-    : sb.atualizar("dividas_compromissos", `id=eq.${id}`, { status: "pago", data_pagamento: $("#f-data").value }), "Pago ✔");
+  $("#f-ok").onclick = () => {
+    const dados = { data_pagamento: $("#f-data").value || hojeISO(), forma_pagamento: $("#f-forma").value };
+    return executar(() => tipo === "fatura"
+      ? sb.atualizar("faturas_cartao", `id=eq.${id}`, { status: "paga", ...dados })
+      : sb.atualizar("dividas_compromissos", `id=eq.${id}`, { status: "pago", ...dados }), "Pago ✔");
+  };
 }
 
 function pedirRecebimento(id) {
@@ -1770,7 +1832,7 @@ function acoesDivida(id) {
   const pg = $("#a-pagar"); if (pg) pg.onclick = () => pedirPagamento("divida", id);
   const mp = $("#a-mp"); if (mp) mp.onclick = () => pagarNoMercadoPago("divida", id);
   const ra = $("#a-reabrir"); if (ra) ra.onclick = () => executar(() => sb.atualizar("dividas_compromissos", `id=eq.${id}`,
-    { status: "pendente", data_pagamento: null }), "Pagamento desfeito");
+    { status: "pendente", data_pagamento: null, forma_pagamento: null }), "Pagamento desfeito");
   $("#a-editar").onclick = () => editarDivida(id);
   $("#a-excluir").onclick = () => confirmarExclusao(d.descricao, () => sb.excluir("dividas_compromissos", `id=eq.${id}`));
 }
@@ -2102,11 +2164,11 @@ async function executarAcaoChat(i, k) {
     } else if (a.tipo === "marcar_divida_paga") {
       const d = acharPorId(todasDividas(), x.id);
       if (!d) throw new Error("Conta não encontrada");
-      await sb.atualizar("dividas_compromissos", `id=eq.${d.id}`, { status: "pago", data_pagamento: hojeISO() });
+      await sb.atualizar("dividas_compromissos", `id=eq.${d.id}`, { status: "pago", data_pagamento: hojeISO(), forma_pagamento: "pix" });
     } else if (a.tipo === "marcar_fatura_paga") {
       const f = acharPorId(todasFaturas(), x.id);
       if (!f) throw new Error("Fatura não encontrada");
-      await sb.atualizar("faturas_cartao", `id=eq.${f.id}`, { status: "paga" });
+      await sb.atualizar("faturas_cartao", `id=eq.${f.id}`, { status: "paga", data_pagamento: hojeISO(), forma_pagamento: "pix" });
     } else throw new Error("Ação desconhecida");
     a.estado = "feito"; toast("Feito ✔");
     await carregar();
