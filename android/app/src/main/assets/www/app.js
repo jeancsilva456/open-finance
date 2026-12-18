@@ -610,32 +610,31 @@ function informarSaldo() {
 }
 const saldoConta = () => saldoAgora()?.valor ?? saldoBanco();
 
-/** Card "Saldo agora" (Início). */
-function cardSaldoAgora() {
+/** Destaque do Início no mês atual: saldo agora, contas até o próximo salário e o que sobra. */
+function heroSaldo() {
   const sa = saldoAgora();
   if (!sa) return "";
-  const linha = (x, sinal) => `<li><span>${dataBR(x.data).slice(0, 5)} · ${esc(x.desc)}${x.forma ? ` <small>(${esc(x.forma)})</small>` : ""}</span><b class="num ${sinal === "+" ? "pos" : ""}">${sinal}${brl(x.valor)}</b></li>`;
-  const cs = ciclosSalario(1), ag = cs.agora;
-  const contasSaldo = E.d.contas.filter((c) => c.tipo === "CHECKING" && c.saldo != null && (num(c.saldo) !== 0 || c.fora_do_saldo));
-  const foraTxt = contasSaldo.filter((c) => c.fora_do_saldo).map((c) => String(c.nome || c.instituicao).trim()).join(", ");
-  return `<div class="card saldo-agora">${cab("carteira", "Saldo agora", `<b class="num cab-v ${sa.valor < 0 ? "neg" : ""}">${brl(sa.valor)}</b>`)}
-    ${sa.manual ? `<div class="kv"><span>Saldo que você informou (${dataBR(sa.sr.data).slice(0, 5)} às ${new Date(sa.sr.em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })})</span><b class="num">${brl(sa.banco)}</b></div>`
-      : `<div class="kv"><span>No banco (extrato lido até ${dataBR(sa.ate).slice(0, 5)})</span><b class="num">${brl(sa.banco)}</b></div>
-    <details class="mov-saldo"><summary>Contas no saldo${foraTxt ? ` · fora: ${esc(foraTxt)}` : ""}</summary>
-      <ul>${contasSaldo.map((c) => `<li><span>${esc(String(c.nome || c.instituicao).trim())}${c.fora_do_saldo ? " <small>(fora do saldo)</small>" : ""}</span>
-        <span><b class="num">${brl(c.saldo)}</b> <button class="acao" data-forasaldo="${c.id}">${c.fora_do_saldo ? "contar" : "tirar"}</button></span></li>`).join("")}</ul>
-      <p class="mini">Tire do saldo a conta cujo dinheiro já está separado (por exemplo, a que só paga uma dívida).</p></details>`}
-    ${sa.entradas.length ? `<div class="kv"><span>+ Recebido depois disso</span><b class="num pos">${brl(sa.totE)}</b></div>` : ""}
-    ${sa.saidas.length ? `<div class="kv"><span>− Pago depois disso</span><b class="num">${brl(-sa.totS)}</b></div>` : ""}
-    ${sa.entradas.length || sa.saidas.length || sa.fora.length ? `<details class="mov-saldo"><summary>${sa.entradas.length + sa.saidas.length} ${sa.entradas.length + sa.saidas.length === 1 ? "movimento" : "movimentos"}${sa.fora.length ? ` · ${sa.fora.length} fora do saldo` : ""}</summary>
-      <ul>${sa.entradas.map((x) => linha(x, "+")).join("")}${sa.saidas.map((x) => linha(x, "−")).join("")}</ul>
-      ${sa.fora.length ? `<p class="mini">Não mudam o saldo (pagos no cartão ou entre suas contas):</p><ul>${sa.fora.map((x) => linha(x, "")).join("")}</ul>` : ""}</details>` : ""}
-    ${ag && ag.total > 0 ? `<div class="kv"><span>Contas até o próximo salário${ag.ate ? ` (${dataBR(addDias(ag.ate, 1)).slice(0, 5)})` : ""}</span><b class="num">${brl(-ag.total)}</b></div>
-      <div class="kv forte"><span>${ag.sobra >= 0 ? "Sobra depois delas" : "Falta para elas"}</span><b class="num ${ag.sobra >= 0 ? "pos" : "neg"}">${brl(Math.abs(ag.sobra))}</b></div>` : ""}
-    <div class="acoes-mini"><button class="acao" data-informarsaldo>${sa.manual ? "Atualizar saldo real" : "Informar saldo real"}</button>
-      ${sa.manual ? `<button class="acao" data-saldobanco>Usar o saldo do banco</button>` : ""}</div>
-    <p class="mini">${sa.manual ? "Parte do saldo que você informou e conta o que for recebido ou pago depois." : sa.ajustado ? "Conta o que você confirmou como recebido e marcou como pago depois do último extrato. Se não bater com o banco, toque em Informar saldo real." : "Igual ao saldo do banco: nada foi recebido ou pago depois do último extrato."}</p>
-  </div>`;
+  const ag = ciclosSalario(1).agora;
+  const linha = (x, sinal) => `<li><span>${dataBR(x.data).slice(0, 5)} · ${esc(x.desc)}</span><b class="num ${sinal === "+" ? "pos" : ""}">${sinal}${brl(x.valor)}</b></li>`;
+  const origem = sa.manual ? `informado por você em ${dataBR(sa.sr.data).slice(0, 5)} às ${new Date(sa.sr.em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`
+    : `banco, extrato até ${dataBR(sa.ate).slice(0, 5)}`;
+  const nMov = sa.entradas.length + sa.saidas.length;
+  return `<div class="card hero saldo-hero">
+      <div class="rotulo">Saldo agora</div>
+      <div class="valor num ${sa.valor < 0 ? "crit" : ""}">${brl(sa.valor)}</div>
+      <div class="sub2">${origem}${nMov ? ` · ${nMov === 1 ? "1 movimento depois" : `${nMov} movimentos depois`}` : ""}</div>
+      ${ag && ag.total > 0 ? `<div class="kv"><span>Contas até o próximo salário${ag.ate ? ` (${ddmm(addDias(ag.ate, 1))})` : ""}</span><b class="num">${brl(-ag.total)}</b></div>
+      <div class="kv forte"><span>${ag.sobra >= 0 ? "Sobra" : "Falta"}</span><b class="num ${ag.sobra >= 0 ? "pos" : "crit"}">${brl(Math.abs(ag.sobra))}</b></div>` : ""}
+      <details class="mov-saldo"><summary>Como chegamos nesse valor</summary>
+        <ul><li><span>${sa.manual ? "Saldo informado" : "Saldo no banco"}</span><b class="num">${brl(sa.banco)}</b></li>
+          ${sa.entradas.map((x) => linha(x, "+")).join("")}${sa.saidas.map((x) => linha(x, "−")).join("")}</ul>
+        ${sa.fora.length ? `<p class="mini">Não mudam o saldo (pagos no cartão ou entre suas contas): ${sa.fora.map((x) => `${esc(x.desc)} ${brl(x.valor)}`).join(", ")}.</p>` : ""}
+        <p class="mini">Daqui em diante o app soma o que você confirmar como recebido e desconta o que marcar como pago.${sa.manual ? " Quando o extrato do banco chegar a uma data depois desta, volta a usar o saldo do banco." : ""}</p>
+        ${ag?.contas?.length ? `<p class="mini">As contas até o próximo salário estão em "O que cada salário paga", abaixo.</p>` : ""}
+      </details>
+      <div class="acoes-mini"><button class="acao" data-informarsaldo>${sa.manual ? "Atualizar saldo" : "Informar saldo real"}</button>
+        ${sa.manual ? `<button class="acao" data-saldobanco>Usar o saldo do banco</button>` : ""}</div>
+    </div>`;
 }
 
 const quando = (d) => (d === 0 ? "hoje" : d === 1 ? "amanhã" : d < 0 ? `há ${-d} d` : `em ${d} dias`);
@@ -731,7 +730,7 @@ function render() {
   E.cache = {};
   $("#mes-titulo").textContent = compTitulo(E.comp);
   const tela = $(`section[data-aba="${E.aba}"]`);
-  ({ painel: rPainel, cartoes: rCartoes, contas: rContas, lancar: rLancar, plano: rPlano, salario: rSalario, guardado: rGuardado })[E.aba](tela);
+  ({ resumo: rResumo, painel: rPainel, cartoes: rCartoes, contas: rContas, lancar: rLancar, plano: rPlano, salario: rSalario })[E.aba](tela);
   $(".fab").hidden = E.aba === "lancar";
   const chipSel = tela.querySelector("#chips-faturas .ativo");
   if (chipSel) chipSel.scrollIntoView({ block: "nearest", inline: "center" });
@@ -762,7 +761,16 @@ function rPainel(el) {
   else if (compr >= LIMIAR_ATENCAO) aviso = `<div class="aviso alerta">${ic("alerta")}<span><b>${pct(compr)} da renda comprometida.</b> Evite novas compras parceladas.</span></div>`;
   const base = Math.max(m.entradas, m.saidas);
 
-  let html = `
+  // mês atual: o que importa é o saldo de agora e o que ele paga; outros meses: o resultado do mês
+  let html = "";
+  if (ehAtual && saldoAgora()) {
+    html += heroSaldo();
+    const itens = aPagar(7);
+    html += `<div class="card">${cab("calendario", "A pagar · próximos 7 dias", itens.length ? `<b class="num cab-v">${brl(soma(itens, (i) => i.valor))}</b>` : "")}
+      ${listaPagar(itens)}</div>`;
+    html += cardCiclos(3, true);
+  } else {
+    html += `
     <div class="card hero">
       <div class="rotulo">Resultado de ${nm}</div>
       <div class="valor num ${m.resultado < 0 ? "crit" : "pos"}">${m.resultado > 0 ? "+" : ""}${brl(m.resultado)}</div>
@@ -771,29 +779,11 @@ function rPainel(el) {
       ${legenda([["div", `Contas ${brl(m.div)}`], ["fat", `Cartões ${brl(m.fat)}`], ...(m.deb ? [["deb", `Débito/Pix ${brl(m.deb)}`]] : []), [m.resultado < 0 ? "falta" : "sobra", `${m.resultado < 0 ? "Falta" : "Sobra"} ${brl(Math.abs(m.resultado))}`]])}
       ${m.estimado > 0 ? `<p class="mini nota">Inclui ${brl(m.estimado)} estimados (contas fixas e parcelas ainda não lançadas).</p>` : ""}
       ${aviso}
-    </div>
-    <div class="tiles">
-      <button class="tile" data-ir="contas" data-segalvo="dividas">${ic("pagar")}<span>Falta pagar</span><b class="num">${brl(m.pend)}</b>
-        <small>${m.nPend ? `${m.nPend} ${m.nPend === 1 ? "conta" : "contas"}` : "tudo pago ✔"}</small></button>
-      <button class="tile" data-ir="contas" data-segalvo="recebimentos">${ic("receber")}<span>Falta receber</span><b class="num">${brl(m.previstas)}</b>
-        <small>${m.nReceber ? `${m.nReceber} ${m.nReceber === 1 ? "entrada" : "entradas"}` : m.entradas ? "tudo recebido ✔" : "nada lançado"}</small></button>
+      <div class="kv"><span>Falta pagar${m.nPend ? ` (${m.nPend} ${m.nPend === 1 ? "conta" : "contas"})` : ""}</span><b class="num">${brl(m.pend)}</b></div>
+      <div class="kv"><span>Falta receber</span><b class="num">${brl(m.previstas)}</b></div>
     </div>`;
-
-  if (ehAtual) {
-    html += cardSaldoAgora();
-    const itens = aPagar(7);
-    html += `<div class="card">${cab("calendario", "A pagar · próximos 7 dias", itens.length ? `<b class="num cab-v">${brl(soma(itens, (i) => i.valor))}</b>` : "")}
-      ${listaPagar(itens)}</div>`;
-    html += cardCiclos(3);
   }
-
-  html += cardRitmo() + cardOrcamento();
-  const s = saude(), a = aporte();
-  html += `<button class="card plano-teaser" data-ir="plano">
-      <div class="nota-mini ${s.cls}">${s.nota}</div>
-      <div class="meio"><div class="tit">Saúde financeira: ${s.rotulo}</div>
-        <div class="det">${a.base > 0 ? `Guardar este mês: <b class="pos">${brl(a.total)}</b>` : `Sem sobra para guardar em ${nm}`} · ver plano</div></div>
-      ${ic("dir")}</button>`;
+  html += cardOrcamento();
 
   const cs = cartoes().filter((c) => c.total != null);
   if (cs.length) {
@@ -808,6 +798,37 @@ function rPainel(el) {
   }
 
   el.innerHTML = html;
+}
+
+/* ------------------------------------------------------------------ aba Resumo: os quatro números do dia a dia */
+function rResumo(el) {
+  const hc = hojeComp(), prox = addMeses(hc + "-01", 1).slice(0, 7), np = mesNome(prox);
+  const sa = saldoAgora(), ag = ciclosSalario(1).agora, g = guardado();
+  const m = mesResumo(prox), contas = cent(m.div + m.fat), pagas = m.pagas, falta = cent(contas - pagas);
+  const sal = salariosDatas().find((s) => s.comp === prox);
+  const salProg = !!(sal && sal.estimado);
+  const card = (cls, ic_, tit, valor, linhas, alvo) => `<${alvo ? `button class="card resumo-card ${cls}" ${alvo}` : `div class="card resumo-card ${cls}"`}>
+      <div class="rc-top"><span class="rc-ic">${ic(ic_)}</span><span class="rc-tit">${tit}</span></div>
+      <div class="rc-valor num">${valor}</div>${linhas.filter(Boolean).map((l) => `<div class="rc-linha">${l}</div>`).join("")}</${alvo ? "button" : "div"}>`;
+  el.innerHTML = `<div class="resumo-grade">
+    ${card(sa && sa.valor < 0 ? "crit" : "", "carteira", "Saldo atual", sa ? brl(sa.valor) : "—",
+      [sa ? (sa.manual ? `informado em ${ddmm(sa.sr.data)}` : `banco, extrato até ${ddmm(sa.ate)}`) : "sem saldo do banco",
+       ag && ag.total > 0 && ag.sobra != null ? `${ag.sobra >= 0 ? "sobra" : "falta"} <b class="${ag.sobra >= 0 ? "pos" : "crit"}">${brl(Math.abs(ag.sobra))}</b> depois das contas até ${ddmm(addDias(ag.ate, 1))}` : ""],
+      `data-ir="painel"`)}
+    ${card("", "pagar", `Contas de ${np}`, brl(contas),
+      [`${m.nPend} ${m.nPend === 1 ? "conta a pagar" : "contas a pagar"}${pagas > 0 ? ` · ${brl(pagas)} já pagas` : ""}`,
+       `dívidas ${brl(m.div)} · cartões ${brl(m.fat)}`, m.estimado > 0 ? `inclui ${brl(m.estimado)} estimados` : "", pagas > 0 ? `falta pagar <b>${brl(falta)}</b>` : ""],
+      `data-ir="contas" data-segalvo="dividas"`)}
+    ${card("", "receber", `Salário de ${np}`, sal ? brl(sal.valor) : "—",
+      [sal ? `${salProg ? "estimado" : sal.recebido ? "recebido" : "programado"} · cai em ${ddmm(sal.data)}` : "ainda não programado",
+       sal ? `paga as contas até a véspera do salário seguinte` : `programe em Salário › Próximos meses`],
+      `data-ir="salario" data-segsal-alvo="meses"`)}
+    ${card("pos", "invest", "Dinheiro guardado", brl(g.total),
+      [`reserva ${brl(g.porFin.reserva)}`, g.porFin.investimento + g.porFin.objetivo > 0 ? `investimentos e objetivos ${brl(g.porFin.investimento + g.porFin.objetivo)}` : "",
+       g.itens.length ? `${g.itens.length} ${g.itens.length === 1 ? "aplicação" : "aplicações"}` : "nada guardado ainda"],
+      `data-segplano="guardar"`)}
+  </div>
+  <p class="mini">Toque em um card para ver os detalhes. O salário que cai no fim do mês paga as contas do mês seguinte.</p>`;
 }
 
 /** Lista de contas a pagar com botão Pagar. */
@@ -850,9 +871,11 @@ function graficoProjecao(pj, compacto = pj.length > 6) {
 
 function rPlano(el) {
   const seg = E.segPlano || "resumo";
-  const segHtml = `<div class="seg"><button data-segplano="resumo" class="${seg === "resumo" ? "ativo" : ""}">Resumo</button>
+  const segHtml = `<div class="seg seg-mini"><button data-segplano="resumo" class="${seg === "resumo" ? "ativo" : ""}">Resumo</button>
+    <button data-segplano="guardar" class="${seg === "guardar" ? "ativo" : ""}">Guardar</button>
     <button data-segplano="quitar" class="${seg === "quitar" ? "ativo" : ""}">Quitar dívidas</button>
-    <button data-segplano="ponte" class="${seg === "ponte" ? "ativo" : ""}">Pagar com cartão</button></div>`;
+    <button data-segplano="ponte" class="${seg === "ponte" ? "ativo" : ""}">Usar cartão</button></div>`;
+  if (seg === "guardar") { rGuardado(el); el.insertAdjacentHTML("afterbegin", segHtml); return; }
   if (seg === "ponte") { el.innerHTML = segHtml + rPonte(); return; }
   if (seg === "quitar") { el.innerHTML = segHtml + rQuitar(); return; }
   const s = saude(), a = aporte(), nm = mesNome(E.comp);
@@ -871,10 +894,10 @@ function rPlano(el) {
         <ul class="fatores">${fatores}</ul></div>
     </div>
 
-    <button class="card plano-teaser" data-ir="guardado">
+    <button class="card plano-teaser" data-segplano="guardar">
       <span class="p-ic">${ic("invest")}</span>
       <div class="meio"><div class="tit">${a.base > 0 ? `Guardar em ${nm}: <span class="pos">${brl(a.total)}</span>` : `Sem sobra para guardar em ${nm}`}</div>
-        <div class="det">reserva de emergência e onde está o dinheiro · aba Guardado</div></div>
+        <div class="det">reserva de emergência e onde está o dinheiro · Plano › Guardar</div></div>
       ${ic("dir")}</button>
 
     <div class="card">${cab("grafico", "Próximos 6 meses")}
@@ -1213,7 +1236,7 @@ async function salvarPonte(mudar, msg = "Plano recalculado") {
 /** Meta da reserva de emergência (o valor guardado vem da aba Guardado). */
 function editarReserva() {
   const r = reserva();
-  abrirFolha(`<h3>Meta da reserva</h3><p class="sub">Guardado hoje: <b>${brl(r.atual)}</b> (itens marcados como reserva na aba Guardado).</p>
+  abrirFolha(`<h3>Meta da reserva</h3><p class="sub">Guardado hoje: <b>${brl(r.atual)}</b> (itens marcados como reserva em Plano › Guardar).</p>
     <label>Meses de custo essencial<select id="r-meses">${[3, 6, 9, 12].map((n) => `<option ${n === r.meses ? "selected" : ""}>${n}</option>`).join("")}</select></label>
     <label>Ou uma meta própria em R$ (opcional)<input id="r-meta" inputmode="decimal" value="${r.metaPropria ? vIn(r.meta) : ""}" placeholder="deixe vazio para usar os meses"></label>
     <button class="btn primario" id="f-ok">Salvar</button><button class="btn" data-fechar>Cancelar</button>`);
@@ -1262,6 +1285,13 @@ function abrirAjustes() {
       <p class="mini">Automático todo dia às 07h55.</p></div>
     <div class="bloco">${cab("sino", "Notificações no Pushover")}
       <p class="mini">Resumo do dia às 10h e 16h e resumo da semana na segunda às 9h. No vencimento, um aviso por conta a cada 2h (08h às 22h) com o botão <b>Pagar no Mercado Pago</b>, até marcar como paga.</p></div>
+    <div class="bloco">${cab("carteira", "Saldo agora")}
+      <div class="det">Contas correntes que entram no saldo do Início:</div>
+      <ul class="lista contas-saldo">${E.d.contas.filter((c) => c.tipo === "CHECKING" && c.saldo != null).map((c) => `<li class="item"><div class="meio">
+        <div class="tit">${esc(String(c.nome || c.instituicao).trim())}</div><div class="det">${c.fora_do_saldo ? "fora do saldo" : "no saldo"} · ${brl(c.saldo)} no banco</div></div>
+        <button class="acao" data-forasaldo="${c.id}">${c.fora_do_saldo ? "contar" : "tirar"}</button></li>`).join("")}</ul>
+      <button class="btn" data-informarsaldo>Informar saldo real</button>
+      <p class="mini">Tire a conta cujo dinheiro já está separado. Se o saldo não bater com o banco, informe o saldo real: o app parte dele e conta o que você receber e pagar depois.</p></div>
     ${blocoAssistente()}
     <button class="btn perigo" id="sair">${ic("sair")} Sair (${esc(sb.sessao?.email || "")})</button>
     <button class="btn" data-fechar>Fechar</button>`);
@@ -2249,35 +2279,6 @@ function ritmo(comp = E.comp) {
       temAnt: gastosCarregados(ant) };
   });
 }
-function graficoRitmo(r) {
-  const W = 340, H = 120, topo = 10, base = H - 18, max = Math.max(1, ...r.a.slice(0, r.dia), ...r.b) * 1.05, n = Math.max(r.a.length, r.b.length);
-  const x = (i) => (i / (n - 1)) * (W - 8) + 4, y = (v) => base - (v / max) * (base - topo);
-  const linha = (arr, ate) => arr.slice(0, ate).map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
-  return `<svg class="graf ritmo" viewBox="0 0 ${W} ${H}" role="img" aria-label="Gasto acumulado no mês">
-    <line x1="0" x2="${W}" y1="${base}" y2="${base}" class="eixo"/>
-    ${r.temAnt ? `<path d="${linha(r.b, r.b.length)}" class="l-ant"/>` : ""}
-    <path d="${linha(r.a, r.dia)}" class="l-atual"/>
-    <circle cx="${x(r.dia - 1)}" cy="${y(r.ate)}" r="3.5" class="p-atual"/>
-    <text x="4" y="${H - 4}" class="t-m" style="text-anchor:start">dia 1</text>${r.dia > 4 && r.dia < n - 3 ? `<text x="${x(r.dia - 1)}" y="${H - 4}" class="t-m">dia ${r.dia}</text>` : ""}
-    <text x="${W - 4}" y="${H - 4}" class="t-m" style="text-anchor:end">dia ${n}</text></svg>`;
-}
-function cardRitmo() {
-  const r = ritmo(), g = gastosDoMes(E.comp), nm = mesNome(E.comp), na = mesNome(r.ant);
-  if (!gastosCarregados(E.comp)) return "";
-  const delta = r.delta == null ? "" : Math.abs(r.delta) < 0.05 ? `<span class="delta">≈ igual</span>`
-    : `<span class="delta ${r.delta > 0 ? "sobe" : "desce"}">${r.delta > 0 ? "▲" : "▼"} ${pct(Math.abs(r.delta)).replace(",0%", "%")}</span>`;
-  return `<div class="card">${cab("grafico", "Ritmo de gastos", `<button class="acao" data-vergastos>ver gastos</button>`)}
-    <div class="ritmo-top"><div><small>${r.atualMes ? `${maiusc(nm)} até dia ${r.dia}` : `Total de ${nm}`}</small><b class="num">${brl(r.ate)}</b></div>
-      ${r.temAnt ? `<div><small>${maiusc(na)} até dia ${Math.min(r.dia, r.b.length)}</small><b class="num sub">${brl(r.antAte)}</b></div>${delta}` : ""}</div>
-    ${graficoRitmo(r)}
-    ${legenda([["atual", maiusc(nm)], ...(r.temAnt ? [["ant", maiusc(na)]] : [])])}
-    <div class="kv"><span>No cartão (compras novas)</span><b class="num">${brl(g.cartao)}</b></div>
-    <div class="kv"><span>Débito, Pix e boletos da conta</span><b class="num">${brl(g.conta)}</b></div>
-    ${r.proj != null ? `<div class="kv forte"><span>No ritmo atual, ${nm} fecha em</span><b class="num ${r.temAnt && r.proj > r.antTotal * 1.1 ? "alerta" : ""}">${brl(r.proj)}</b></div>
-      ${r.temAnt ? `<p class="mini">${maiusc(na)} fechou em ${brl(r.antTotal)}.</p>` : ""}` : ""}
-    <p class="mini">Gastos pela data da compra. Parcelado entra pelo valor total no mês da compra; pagamento de fatura, transferência entre suas contas e contas já lançadas em Dívidas não contam.</p>
-  </div>`;
-}
 
 /** Orçamento por categoria (limites em planejamento.orcamentos). */
 function orcamentos(comp = E.comp) {
@@ -2297,8 +2298,11 @@ function cardOrcamento() {
   if (!o.itens.length) return `<div class="card">${cab("alvo", "Orçamento por categoria")}
     <p class="mini">Defina quanto quer gastar por categoria no mês (ex.: Alimentação R$ 800). O app acompanha e avisa no push ao chegar em 80% e ao estourar.</p>
     <button class="btn primario" data-orcedit>Definir orçamentos</button></div>`;
-  return `<div class="card">${cab("alvo", `Orçamento de ${nm}`, `<button class="acao" data-orcedit>editar</button>`)}
-    <div class="kv"><span>Gasto nas categorias com limite</span><b class="num">${brl(o.gasto)} <small>de ${brl(o.limite)}</small></b></div>
+  const r = ritmo(), g = gastosDoMes(E.comp);
+  return `<div class="card">${cab("alvo", `Gastos de ${nm}`, `<button class="acao" data-orcedit>limites</button>`)}
+    <div class="kv"><span>Gasto ${r.atualMes ? `até dia ${r.dia}` : "no mês"} (cartão ${brl(g.cartao)} · conta ${brl(g.conta)})</span><b class="num">${brl(r.ate)}</b></div>
+    ${r.proj != null ? `<div class="kv"><span>No ritmo atual, fecha em</span><b class="num ${r.temAnt && r.proj > r.antTotal * 1.1 ? "alerta" : ""}">${brl(r.proj)}</b></div>` : ""}
+    <div class="kv"><span>Nas categorias com limite</span><b class="num">${brl(o.gasto)} <small>de ${brl(o.limite)}</small></b></div>
     ${barra(o.fr, LIMIAR_CARTAO)}
     ${o.itens.map((i) => `<button class="orc" data-vergastos="${esc(i.cat)}">
       <div class="orc-top">${emoji(i.cat)}<span class="nome">${esc(i.cat)}</span><b class="num ${i.fr >= 1 ? "crit" : i.fr >= 0.8 ? "alerta" : ""}">${brl(i.gasto)}</b><small>/ ${kBRL(i.limite)}</small></div>
@@ -2306,6 +2310,7 @@ function cardOrcamento() {
       <div class="orc-det">${i.resta < 0 ? `<span class="crit">estourou ${brl(-i.resta)}</span>` : i.resta === 0 ? `<span class="alerta">no limite</span>`
         : `restam ${brl(i.resta)}${i.porDia != null ? ` · ${brl(i.porDia)}/dia` : ""}`}</div></button>`).join("")}
     ${o.fora > 0 ? `<p class="mini">Fora do orçamento: ${brl(o.fora)} em outras categorias.</p>` : ""}
+    <button class="btn" data-vergastos>Ver todos os gastos</button>
   </div>`;
 }
 /** Média mensal por categoria nos 3 meses anteriores completos (base para sugerir limites). */
@@ -2443,16 +2448,19 @@ function blocoCiclo(c, aberto = false) {
     <div class="kv"><span>Acumulado depois deste salário</span><b class="num ${c.acumulado < 0 ? "crit" : ""}">${brl(c.acumulado)}</b></div>
   </details>`;
 }
-function cardCiclos(n = 3) {
+function cardCiclos(n = 3, semAgora = false) {
   const { agora: a, ciclos } = ciclosSalario(n);
   if (!ciclos.length && !a.contas.length) return "";
-  return `<div class="card">${cab("calendario", "Contas por salário", `<span class="mini">cada salário paga até o próximo</span>`)}
-    <details class="ciclo agora" ${a.sobra != null && a.sobra < 0 ? "open" : ""}><summary>
+  return `<div class="card">${cab("calendario", "O que cada salário paga", `<span class="mini">cada salário paga até o próximo</span>`)}
+    ${semAgora ? (a.contas.length ? `<details class="ciclo agora"><summary>
+      <div class="ciclo-top"><span class="ciclo-tit">Agora, até ${ddmm(a.ate)}: com o saldo</span><b class="num">${brl(a.total)}</b></div>
+      <div class="ciclo-sub">${a.contas.length} ${a.contas.length === 1 ? "conta" : "contas"} · toque para ver</div></summary>${listaContasCiclo(a.contas)}</details>` : "")
+    : `<details class="ciclo agora" ${a.sobra != null && a.sobra < 0 ? "open" : ""}><summary>
       <div class="ciclo-top"><span class="ciclo-tit">Até ${ddmm(a.ate)} (antes do salário)</span><b class="num">${brl(a.total)}</b></div>
       <div class="ciclo-sub">${a.contas.length ? `${a.contas.length} ${a.contas.length === 1 ? "conta vence" : "contas vencem"} ou estão atrasadas` : "nada vence até lá"}${a.saldo != null ? ` · saldo em conta ${brl(a.saldo)}` : ""}</div>
       ${a.sobra != null && a.total > 0 ? `<div class="ciclo-res"><span>Pago com o saldo de hoje</span><b class="num ${a.sobra < 0 ? "crit" : "pos"}">${a.sobra < 0 ? "Falta" : "Sobra"} ${brl(Math.abs(a.sobra))}</b></div>` : ""}
-    </summary>${a.contas.length ? listaContasCiclo(a.contas) : ""}</details>
-    ${ciclos.map((c, i) => blocoCiclo(c, i === 0)).join("")}
+    </summary>${a.contas.length ? listaContasCiclo(a.contas) : ""}</details>`}
+    ${ciclos.map((c, i) => blocoCiclo(c, !semAgora && i === 0)).join("")}
     ${ciclos.some((c) => c.fimEstimado) ? `<p class="mini">* fim estimado em 30 dias: lance ou programe o salário seguinte (aba Salário).</p>` : ""}
   </div>`;
 }
@@ -2852,7 +2860,7 @@ function atualizarSalario() {
   if (cic) {
     const sobra = cent(c.liquido - cic.total);
     if (sobra < 0 && c.valorPlantao > 0) dica = `<div class="aviso crit">${ic("alerta")}<span>Com ${brl(c.liquido)}, faltam <b>${brl(-sobra)}</b> para as contas até o próximo salário. Seriam cerca de <b>${Math.ceil(-sobra / c.valorPlantao)} h</b> a mais de plantão, ou adiar contas (veja o Plano).</span></div>`;
-    else if (sobra > 0) dica = `<div class="aviso ok">${ic("ok")}<span>Com ${brl(c.liquido)}, sobram <b>${brl(sobra)}</b> depois das contas. Veja na aba Guardado quanto separar.</span></div>`;
+    else if (sobra > 0) dica = `<div class="aviso ok">${ic("ok")}<span>Com ${brl(c.liquido)}, sobram <b>${brl(sobra)}</b> depois das contas. Veja em Plano › Guardar quanto separar.</span></div>`;
   }
   set("#sl-ciclo", cic ? `${cab("calendario", `O que o salário de ${ddmm(cic.sal.data)} paga`)}
     <p class="mini">Contas que vencem de ${ddmm(cic.de)} até a véspera do próximo salário (${ddmm(addDias(cic.ate, 1))})${f.salvo ? "" : ". Salve o salário para usar o valor desta tela"}.</p>
@@ -3206,7 +3214,8 @@ document.addEventListener("click", (ev) => {
 
 /* ------------------------------------------------------------------ navegação e eventos */
 function irPara(aba) {
-  const nova = ["painel", "cartoes", "contas", "lancar", "plano", "salario", "guardado"].includes(aba) ? aba : "painel";
+  if (aba === "guardado") { E.segPlano = "guardar"; aba = "plano"; }  // o Guardado agora fica dentro do Plano
+  const nova = ["resumo", "painel", "cartoes", "contas", "lancar", "plano", "salario"].includes(aba) ? aba : "resumo";
   if (nova !== E.aba && nova === "cartoes" && !E.abrirCartaoDireto) E.cartaoSel = null;
   E.abrirCartaoDireto = false;
   E.aba = nova;
@@ -3234,8 +3243,9 @@ document.addEventListener("click", (ev) => {
   if (t.dataset.forasaldo) {
     const c = E.d.contas.find((x) => String(x.id) === t.dataset.forasaldo);
     if (!c) return;
+    const emAjustes = !!$("#bloco-ia");
     return executar(() => sb.atualizar("contas_conectadas", `id=eq.${c.id}`, { fora_do_saldo: !c.fora_do_saldo }),
-      c.fora_do_saldo ? "Conta volta para o saldo ✔" : "Conta fora do saldo ✔");
+      c.fora_do_saldo ? "Conta volta para o saldo ✔" : "Conta fora do saldo ✔").then(() => { if (emAjustes) abrirAjustes(); });
   }
   if (t.dataset.iaaba) { E.iaAba = t.dataset.iaaba; return redesenharIA(); }
   if (t.id === "ia-salvar") {
@@ -3365,7 +3375,7 @@ function mostrarLogin(msg = "") {
 }
 function mostrarApp() {
   $("#tela-login").hidden = true; $("#app").hidden = false;
-  irPara(location.hash.slice(1) || "painel");
+  irPara(location.hash.slice(1) || "resumo");
   carregar();
 }
 $("#form-login").addEventListener("submit", async (ev) => {

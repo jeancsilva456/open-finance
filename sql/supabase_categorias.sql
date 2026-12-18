@@ -21,3 +21,8 @@
 -- Migration "faturas_data_pagamento_saldo_agora": faturas_cartao.data_pagamento e forma_pagamento (preenchidas ao marcar
 -- como paga no app ou pela classificação automática do extrato). O "Saldo agora" do app soma ao saldo do banco o que foi
 -- recebido/pago depois do último dia lido do extrato; pagamentos no cartão ou entre contas próprias não mudam o saldo.
+
+-- Migrations "contas_fora_do_saldo", "v_gastos_parcela_no_mes" e "reclassificar_conta_e_gastos_consumo":
+-- contas_conectadas.fora_do_saldo; v_gastos conta cada parcela do cartão no mês em que cai, pelo valor da parcela,
+-- e deixa de fora pagamento de dívida, contas/boletos e impostos (já estão em Contas). Cópia de segurança em
+-- privado.snap_status_20261218. planejamento.saldo_real guarda o saldo informado pelo usuário (valor, data, itens já incluídos).

@@ -41,21 +41,21 @@
     </header>
 
     <main id="conteudo">
-      <section data-aba="painel" class="tela"></section>
+      <section data-aba="resumo" class="tela"></section>
+      <section data-aba="painel" class="tela" hidden></section>
       <section data-aba="cartoes" class="tela" hidden></section>
       <section data-aba="contas" class="tela" hidden></section>
       <section data-aba="lancar" class="tela" hidden></section>
       <section data-aba="plano" class="tela" hidden></section>
       <section data-aba="salario" class="tela" hidden></section>
-      <section data-aba="guardado" class="tela" hidden></section>
     </main>
 
     <nav class="abas">
+      <a href="#resumo"  data-aba="resumo"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></svg>Resumo</a>
       <a href="#painel"  data-aba="painel"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/></svg>Início</a>
+      <a href="#contas"  data-aba="contas"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1 1 2-2M3.5 12l1 1 2-2M3.5 18l1 1 2-2"/></svg>Contas<i id="badge" hidden></i></a>
       <a href="#cartoes" data-aba="cartoes"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19M6 15h4"/></svg>Cartões</a>
       <a href="#salario" data-aba="salario"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6 9.5v.01M18 14.5v.01"/></svg>Salário</a>
-      <a href="#contas"  data-aba="contas"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1 1 2-2M3.5 12l1 1 2-2M3.5 18l1 1 2-2"/></svg>Dívidas<i id="badge" hidden></i></a>
-      <a href="#guardado" data-aba="guardado"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="15" rx="2.5"/><circle cx="12" cy="11.5" r="3.5"/><path d="M12 8v1M12 14v1M7 19v2M17 19v2"/></svg>Guardado</a>
       <a href="#plano"   data-aba="plano"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/></svg>Plano</a>
     </nav>
     <a href="#lancar" class="fab" aria-label="Lançar"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></a>

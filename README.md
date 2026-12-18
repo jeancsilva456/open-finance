@@ -25,12 +25,12 @@ sql/                             esquema e migrations do Supabase (referência)
 
 | Aba | O que tem |
 |---|---|
-| **Início** | resultado do mês, falta pagar/receber, a pagar em 7 dias, contas por salário, ritmo de gastos, orçamento por categoria, cartões |
-| **Cartões** | limite, faturas, lançamentos por fatura, parcelados, cartões manuais |
-| **Salário** | cálculo do mês (fixo, certificação, plantão, hora extra, extras, descontos), o que o salário paga, programação dos próximos meses |
-| **Dívidas** | contas e faturas por mês (anteriores, mês, futuros) e recebimentos |
-| **Guardado** | quanto guardar no mês, reserva de emergência, investimentos (Open Finance + manuais) |
-| **Plano** | saúde financeira, próximos 6 meses e sugestões · quitar dívidas (bola de neve, avalanche, híbrida) · pagar com cartão |
+| **Resumo** | saldo atual, contas do próximo mês, salário do próximo mês e dinheiro guardado |
+| **Início** | saldo agora (banco ou informado + o que foi recebido/pago depois), a pagar em 7 dias, o que cada salário paga, gastos do mês e cartões |
+| **Contas** | contas e faturas por mês (anteriores, mês, futuros) e recebimentos |
+| **Cartões** | qual cartão usar hoje, melhor dia de compra, limite, faturas, lançamentos, parcelados, cartões manuais |
+| **Salário** | cálculo do mês, o que o salário paga, programação dos próximos meses |
+| **Plano** | resumo (saúde, 6 meses, sugestões) · guardar (reserva e aplicações) · quitar dívidas · usar cartão |
 | **+** | lançar dívida/conta ou recebimento |
 
 No topo: assistente (Claude ou Gemini, com confirmação antes de lançar ou dar baixa) e Ajustes (sincronizar bancos, chaves do assistente e gasto do mês).

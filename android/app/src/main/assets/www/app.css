@@ -542,3 +542,14 @@ i.deb, .leg i.deb { background: var(--c-deb); }
 .mov-saldo ul { list-style: none; margin: 4px 0; padding: 0; }
 .mov-saldo li { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--linha, rgba(0,0,0,.06)); }
 .mov-saldo li small { color: var(--sub); }
+
+/* aba Resumo */
+.resumo-grade { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.resumo-card { text-align: left; display: flex; flex-direction: column; gap: 4px; margin: 0; min-height: 150px; font: inherit; color: inherit; cursor: pointer; }
+.resumo-card .rc-top { display: flex; align-items: center; gap: 8px; color: var(--sub); font-size: 13px; font-weight: 600; }
+.resumo-card .rc-ic { display: inline-flex; color: var(--pri); }
+.resumo-card .rc-valor { font-size: 22px; font-weight: 700; margin: 4px 0 2px; letter-spacing: -.3px; }
+.resumo-card.crit .rc-valor { color: var(--crit); }
+.resumo-card.pos .rc-valor { color: var(--pos); }
+.resumo-card .rc-linha { font-size: 12px; color: var(--sub); line-height: 1.35; }
+@media (max-width: 360px) { .resumo-grade { grid-template-columns: 1fr; } }
