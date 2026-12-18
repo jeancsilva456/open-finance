@@ -533,3 +533,4 @@ i.deb, .leg i.deb { background: var(--c-deb); }
 .md-ic { color: var(--pri); flex: 0 0 auto; padding-top: 1px; }
 .md-ic .ic { width: 18px; height: 18px; }
 .usar-hoje .item { cursor: pointer; }
+.msg-modelo { display: block; margin-top: 6px; font-size: 11px; color: var(--sub); }

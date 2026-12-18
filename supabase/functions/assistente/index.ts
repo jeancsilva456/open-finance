@@ -1,7 +1,9 @@
-// Assistente financeiro do app: responde perguntas sobre as finanças com o Gemini (Google)
+// Assistente financeiro do app: responde perguntas sobre as finanças com o Claude (Anthropic, pago por uso)
+// ou com o Gemini (Google, grátis), que também é a reserva quando o Claude está fora do ar
 // e propõe ações (lançar conta/entrada, marcar como paga) que o app executa só depois da confirmação do usuário.
 // Chamado pelo app com o JWT do usuário autorizado (app_usuarios).
-// corpo: { acao: "status" } | { acao: "chave", chave } | { acao: "perguntar", mensagens: [{ papel, texto }], derivados }
+// corpo: { acao: "status" } | { acao: "chave", provedor?: "claude", chave, modelo? } | { acao: "usar", provedor, modelo? }
+//      | { acao: "perguntar", mensagens: [{ papel, texto }], derivados }
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
 
 type Json = Record<string, any>;
@@ -101,6 +103,87 @@ async function escolherModelo(db: SupabaseClient, key: string): Promise<string> 
   throw new Error(`Nenhum modelo Gemini respondeu com esta chave. ${t ? erroGoogle(t.status, { error: { message: t.erro } }) : ""}`);
 }
 
+/* ----------------------------------------------------------------- Claude (Anthropic) */
+// Preços em US$ por milhão de tokens: entrada, saída, gravação de cache, leitura de cache (Haiku 5.5: prompts até 100 mil tokens)
+const CLAUDE: Record<string, { nome: string; preco: [number, number, number, number] }> = {
+  "claude-sonnet-5-5": { nome: "Claude Sonnet 5.5", preco: [2, 10, 2.5, 0.10] },
+  "claude-haiku-5-5": { nome: "Claude Haiku 5.5", preco: [0.10, 0.50, 0.125, 0.01] },
+};
+const CLAUDE_PADRAO = "claude-sonnet-5-5";
+const nomeModelo = (m: string) => CLAUDE[m]?.nome ?? m;
+async function claude(key: string, corpo: Json, ms = 100000): Promise<{ ok: boolean; status: number; j: Json }> {
+  try {
+    const r = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST", signal: AbortSignal.timeout(ms),
+      headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
+      body: JSON.stringify(corpo),
+    });
+    const j = await r.json().catch(() => ({}));
+    return { ok: r.ok, status: r.status, j };
+  } catch {
+    return { ok: false, status: 504, j: { error: { message: `o Claude não respondeu em ${ms / 1000}s` } } };
+  }
+}
+/** Erro da Anthropic em português. */
+function erroClaude(status: number, j: Json): string {
+  const m = String(j?.error?.message ?? "");
+  if (status === 401) return "A Anthropic recusou a chave (401). Confira se copiou a chave inteira (começa com sk-ant-).";
+  if (/credit balance/i.test(m)) return "Sem créditos na conta da Anthropic. Adicione créditos em platform.claude.com › Billing.";
+  if (status === 403) return `A chave não tem permissão para este modelo (403). ${m.slice(0, 140)}`;
+  if (status === 429) return "Limite de uso da Anthropic atingido agora. Tente de novo em 1 minuto.";
+  if (status === 529 || status >= 500) return "O Claude está sobrecarregado agora. Tente de novo em alguns minutos.";
+  return `Claude ${status}: ${m.slice(0, 160)}`;
+}
+/** Pensamento: Sonnet 5.5 sem pensar antes de responder (mais rápido e barato); Haiku 5.5 com esforço baixo. */
+const pensarClaude = (m: string): Json => m.includes("sonnet") ? { thinking: { type: "between_tools" }, output_config: { effort: "medium" } }
+  : { output_config: { effort: "low" } };
+const custoUSD = (m: string, u: Json) => {
+  const [pi, po, pw, pr] = CLAUDE[m]?.preco ?? CLAUDE[CLAUDE_PADRAO].preco;
+  return (N(u?.input_tokens) * pi + N(u?.output_tokens) * po + N(u?.cache_creation_input_tokens) * pw + N(u?.cache_read_input_tokens) * pr) / 1e6;
+};
+/** Soma o gasto do mês com o Claude (fica em config_interna.claude_gasto). */
+async function somarGasto(db: SupabaseClient, usd: number): Promise<Json> {
+  const mes = hojeSP().slice(0, 7);
+  let g: Json = {};
+  try { g = JSON.parse(await cfg(db, "claude_gasto") || "{}"); } catch { /* novo */ }
+  if (g.mes !== mes) g = { mes, usd: 0, perguntas: 0 };
+  g.usd = Math.round((N(g.usd) + usd) * 1e6) / 1e6; g.perguntas = N(g.perguntas) + 1;
+  await salvarCfg(db, "claude_gasto", JSON.stringify(g));
+  return g;
+}
+async function gastoMes(db: SupabaseClient): Promise<Json> {
+  try { const g = JSON.parse(await cfg(db, "claude_gasto") || "{}"); return g.mes === hojeSP().slice(0, 7) ? g : { mes: hojeSP().slice(0, 7), usd: 0, perguntas: 0 }; }
+  catch { return { usd: 0, perguntas: 0 }; }
+}
+/** Pergunta ao Claude. Devolve a resposta ou lança { status, erro }. */
+async function responderClaude(db: SupabaseClient, key: string, modelo: string, sistema: string, msgs: Json[], ms: number) {
+  // a API pede papéis alternados, começando pelo usuário: junta mensagens seguidas do mesmo lado
+  const mensagens: Json[] = [];
+  for (const m of msgs) {
+    const role = m.role === "model" ? "assistant" : "user", texto = m.parts[0].text;
+    if (mensagens.at(-1)?.role === role) mensagens.at(-1)!.content += "\n\n" + texto;
+    else if (mensagens.length || role === "user") mensagens.push({ role, content: texto });
+  }
+  const base: Json = {
+    model: modelo, max_tokens: 8000,
+    system: [{ type: "text", text: sistema, cache_control: { type: "ephemeral" } }],   // dados em cache: perguntas seguidas custam menos
+    tools: FUNCOES.map((f) => ({ name: f.name, description: f.description, input_schema: f.parameters })),
+    messages: mensagens,
+  };
+  let r = await claude(key, { ...base, ...pensarClaude(modelo) }, ms);
+  if (!r.ok && r.status === 400 && /thinking|effort|output_config/i.test(r.j?.error?.message ?? "")) r = await claude(key, base, ms);
+  if (!r.ok) throw { status: r.status, erro: erroClaude(r.status, r.j) };
+  const blocos: Json[] = r.j?.content ?? [];
+  let texto = blocos.filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+  const acoes = blocos.filter((b) => b.type === "tool_use").map((b) => ({ tipo: b.name, args: b.input ?? {} }))
+    .filter((a) => FUNCOES.some((f) => f.name === a.tipo));
+  const fim = r.j?.stop_reason;
+  if (fim === "max_tokens" && texto) texto += "\n\n_(A resposta ficou longa e foi cortada. Escreva \"continue\" para ver o resto.)_";
+  if (fim === "refusal" && !texto) texto = "Não consigo ajudar com isso.";
+  const gasto = await somarGasto(db, custoUSD(modelo, r.j?.usage));
+  return { texto: texto || (acoes.length ? "Confira e confirme:" : "Sem resposta, tente reformular."), acoes, modelo: nomeModelo(modelo), fim, gasto };
+}
+
 /* ----------------------------------------------------------------- contexto financeiro */
 async function contexto(db: SupabaseClient, derivados: Json): Promise<string> {
   const hoje = hojeSP(), hc = hoje.slice(0, 7), ini = addMes(hc, -3), fim = addMes(hc, 6);
@@ -136,6 +219,64 @@ async function contexto(db: SupabaseClient, derivados: Json): Promise<string> {
   L.push(`\nPLANEJAMENTO SALVO: ${JSON.stringify(Object.fromEntries(plan.map((p: Json) => [p.chave, p.valor])))}`);
   L.push(`\nCÁLCULOS DO APP (saúde financeira, quanto guardar, caixa, plano de pagar contas no cartão, projeção): ${JSON.stringify(derivados ?? {}).slice(0, 6000)}`);
   return L.join("\n");
+}
+
+/** Pergunta ao Gemini (grátis), tentando outros modelos quando o atual está sobrecarregado.
+ *  Devolve a resposta ou { status, erro }. */
+async function responderGemini(db: SupabaseClient, key: string, sistema: string, msgs: Json[], inicio: number): Promise<Json> {
+  let modelo = await cfg(db, "gemini_modelo");
+  const pedido = {
+    systemInstruction: { parts: [{ text: sistema }] },
+    contents: msgs,
+    tools: [{ functionDeclarations: FUNCOES }],
+    generationConfig: { temperature: 0.3, maxOutputTokens: 8192 },
+  };
+  // modelos que "pensam" gastam o limite de saída antes de escrever: pensamento curto (Gemini 3+: nível; 2.5: orçamento)
+  const pedidoPara = (m: string) => ({ ...pedido, generationConfig: { ...pedido.generationConfig,
+    ...(/gemini-[3-9]/.test(m) ? { thinkingConfig: { thinkingLevel: "low" } } : /2\.5/.test(m) ? { thinkingConfig: { thinkingBudget: 512 } } : {}) } });
+  const chamar = async (m: string, corpoReq: Json, ms: number) => {
+    const t = await gemini(key, m, corpoReq, ms);
+    if (!t.ok && t.status === 400 && /thinking/i.test(t.j?.error?.message ?? "")) return gemini(key, m, { ...corpoReq, generationConfig: pedido.generationConfig }, ms);
+    return t;
+  };
+  let lista: string[] = [];
+  try { lista = JSON.parse(await cfg(db, "gemini_modelos") || "[]"); } catch { /* recalcula */ }
+  if (!modelo || !lista.length) { await ranquear(db, key).catch(() => null); modelo = await cfg(db, "gemini_modelo"); lista = JSON.parse(await cfg(db, "gemini_modelos") || "[]"); }
+  const fila = [...new Set([modelo, ...lista].filter(Boolean))];
+  if (!fila.length) fila.push(...RESERVA);
+  let r = { ok: false, status: 503, j: {} as Json };
+  for (const [i, m] of fila.slice(0, 6).entries()) {
+    const resta = inicio + 125000 - Date.now();  // a função tem ~150 s no plano grátis
+    if (resta < 12000) break;
+    const t = await chamar(m, pedidoPara(m), Math.min(i === 0 ? 35000 : 25000, resta - 5000));
+    if (t.ok) {
+      r = t;
+      if (m !== modelo) { modelo = m; await salvarCfg(db, "gemini_modelo", m); }  // passa a usar o que respondeu
+      break;
+    }
+    if (t.status === 401 || t.status === 400 && !/model/i.test(t.j?.error?.message ?? "")) { r = t; break; }
+    if (r.status !== 429 || t.status === 429) r = t;  // guarda o erro mais útil
+    if (t.status === 404) await salvarCfg(db, "gemini_modelos", JSON.stringify(lista.filter((x) => x !== m)));
+  }
+  if (!r.ok) return { status: r.status === 429 ? 429 : TEMPORARIO.includes(r.status) ? 503 : 502, erro: erroGoogle(r.status, r.j) };
+  const textoDe = (ps: Json[]) => ps.filter((p: Json) => p.text && !p.thought).map((p: Json) => p.text).join("");
+  const partes: Json[] = [...(r.j?.candidates?.[0]?.content?.parts ?? [])];
+  let texto = textoDe(partes), motivo = r.j?.candidates?.[0]?.finishReason;
+  // resposta cortada pelo limite: pede a continuação (até 2 vezes, dentro do tempo da função)
+  for (let k = 0; k < 2 && motivo === "MAX_TOKENS" && texto.trim() && inicio + 125000 - Date.now() > 20000; k++) {
+    const c = await chamar(modelo, { ...pedidoPara(modelo), contents: [...msgs, { role: "model", parts: [{ text: texto }] },
+      { role: "user", parts: [{ text: "Continue exatamente de onde parou, sem repetir nada do que já escreveu." }] }] },
+      Math.min(35000, inicio + 125000 - Date.now() - 5000));
+    if (!c.ok) break;
+    const p2 = c.j?.candidates?.[0]?.content?.parts ?? [];
+    partes.push(...p2.filter((p: Json) => p.functionCall));
+    texto += textoDe(p2); motivo = c.j?.candidates?.[0]?.finishReason;
+  }
+  texto = texto.trim();
+  if (motivo === "MAX_TOKENS" && texto) texto += "\n\n_(A resposta ficou longa e foi cortada. Escreva \"continue\" para ver o resto.)_";
+  const acoes = partes.filter((p: Json) => p.functionCall).map((p: Json) => ({ tipo: p.functionCall.name, args: p.functionCall.args ?? {} }))
+    .filter((a: Json) => FUNCOES.some((f) => f.name === a.tipo));
+  return { texto: texto || (acoes.length ? "Confira e confirme:" : motivo === "SAFETY" ? "Não consegui responder a isso." : "Sem resposta, tente reformular."), acoes, modelo, fim: motivo };
 }
 
 const INSTRUCOES = (hoje: string) => `Você é o assistente financeiro pessoal dentro do app "Finanças" do usuário. Hoje é ${hoje}.
@@ -183,12 +324,31 @@ Deno.serve(async (req: Request) => {
   const corpo = await req.json().catch(() => ({}));
   try {
     if (corpo.acao === "status") {
-      const modelo = await cfg(db, "gemini_modelo");
-      return resp(200, { configurado: !!(await cfg(db, "gemini_key")), modelo });
+      const [ck, gk] = [await cfg(db, "claude_key"), await cfg(db, "gemini_key")];
+      const provedor = (await cfg(db, "assistente_provedor")) || (ck ? "claude" : "gemini");
+      const cm = (await cfg(db, "claude_modelo")) || CLAUDE_PADRAO;
+      return resp(200, { configurado: !!(provedor === "claude" ? ck : gk), provedor, temClaude: !!ck, temGemini: !!gk,
+        claudeModelo: cm, modelo: provedor === "claude" ? nomeModelo(cm) : await cfg(db, "gemini_modelo"), gasto: await gastoMes(db) });
+    }
+    if (corpo.acao === "usar") {  // troca o provedor/modelo sem colar a chave de novo
+      const provedor = corpo.provedor === "gemini" ? "gemini" : "claude";
+      if (!(await cfg(db, provedor === "claude" ? "claude_key" : "gemini_key"))) return resp(400, { erro: `Cole primeiro a chave do ${provedor === "claude" ? "Claude" : "Gemini"}` });
+      if (provedor === "claude" && corpo.modelo && CLAUDE[corpo.modelo]) await salvarCfg(db, "claude_modelo", corpo.modelo);
+      await salvarCfg(db, "assistente_provedor", provedor);
+      const cm = (await cfg(db, "claude_modelo")) || CLAUDE_PADRAO;
+      return resp(200, { ok: true, provedor, modelo: provedor === "claude" ? nomeModelo(cm) : await cfg(db, "gemini_modelo") });
     }
     if (corpo.acao === "diagnostico" && viaCron) {  // uso interno: quais modelos a chave enxerga e respondem agora
       const r = await ranquear(db, await cfg(db, "gemini_key"));
       return resp(200, { atual: await cfg(db, "gemini_modelo"), ...r });
+    }
+    if (corpo.acao === "chave" && corpo.provedor === "claude") {
+      const key = String(corpo.chave ?? "").trim(), modelo = CLAUDE[corpo.modelo] ? corpo.modelo : CLAUDE_PADRAO;
+      if (!/^sk-ant-[A-Za-z0-9_\-]{20,}$/.test(key)) return resp(400, { erro: "Cole a chave inteira (começa com sk-ant-)" });
+      const t = await claude(key, { model: modelo, max_tokens: 16, messages: [{ role: "user", content: "Responda apenas: ok" }] }, 30000);
+      if (!t.ok && ![429, 500, 529].includes(t.status)) return resp(400, { erro: erroClaude(t.status, t.j) });
+      await salvarCfg(db, "claude_key", key); await salvarCfg(db, "claude_modelo", modelo); await salvarCfg(db, "assistente_provedor", "claude");
+      return resp(200, { ok: true, provedor: "claude", modelo: nomeModelo(modelo) });
     }
     if (corpo.acao === "chave") {
       const key = String(corpo.chave ?? "").trim();
@@ -198,70 +358,30 @@ Deno.serve(async (req: Request) => {
         // chave aceita mas todos sobrecarregados agora: guarda assim mesmo e o chat tenta na hora da pergunta
         if (!String(e.message).includes("sobrecarregados")) throw e;
       }
-      await salvarCfg(db, "gemini_key", key);
-      return resp(200, { ok: true, modelo: modelo || "(escolhido na 1ª pergunta)" });
+      await salvarCfg(db, "gemini_key", key); await salvarCfg(db, "assistente_provedor", "gemini");
+      return resp(200, { ok: true, provedor: "gemini", modelo: modelo || "(escolhido na 1ª pergunta)" });
     }
     if (corpo.acao === "perguntar") {
-      const key = await cfg(db, "gemini_key");
-      if (!key) return resp(400, { erro: "Configure a chave do Gemini em Ajustes" });
-      let modelo = await cfg(db, "gemini_modelo");
       const msgs = (Array.isArray(corpo.mensagens) ? corpo.mensagens : []).slice(-12)
         .filter((m: Json) => m && typeof m.texto === "string" && m.texto.trim())
         .map((m: Json) => ({ role: m.papel === "model" ? "model" : "user", parts: [{ text: String(m.texto).slice(0, 4000) }] }));
       if (!msgs.length || msgs.at(-1).role !== "user") return resp(400, { erro: "mensagem vazia" });
-      const hoje = hojeSP();
-      const pedido = {
-        systemInstruction: { parts: [{ text: `${INSTRUCOES(hoje)}\n\n=== DADOS ===\n${await contexto(db, corpo.derivados)}` }] },
-        contents: msgs,
-        tools: [{ functionDeclarations: FUNCOES }],
-        generationConfig: { temperature: 0.3, maxOutputTokens: 8192 },
-      };
-      // modelos que "pensam" gastam o limite de saída antes de escrever: pensamento curto (Gemini 3+: nível; 2.5: orçamento)
-      const pedidoPara = (m: string) => ({ ...pedido, generationConfig: { ...pedido.generationConfig,
-        ...(/gemini-[3-9]/.test(m) ? { thinkingConfig: { thinkingLevel: "low" } } : /2\.5/.test(m) ? { thinkingConfig: { thinkingBudget: 512 } } : {}) } });
-      const chamar = async (m: string, corpoReq: Json, ms: number) => {
-        const t = await gemini(key, m, corpoReq, ms);
-        if (!t.ok && t.status === 400 && /thinking/i.test(t.j?.error?.message ?? "")) return gemini(key, m, { ...corpoReq, generationConfig: pedido.generationConfig }, ms);
-        return t;
-      };
-      let lista: string[] = [];
-      try { lista = JSON.parse(await cfg(db, "gemini_modelos") || "[]"); } catch { /* recalcula */ }
-      if (!modelo || !lista.length) { await ranquear(db, key).catch(() => null); modelo = await cfg(db, "gemini_modelo"); lista = JSON.parse(await cfg(db, "gemini_modelos") || "[]"); }
-      const fila = [...new Set([modelo, ...lista].filter(Boolean))];
-      if (!fila.length) fila.push(...RESERVA);
-      let r = { ok: false, status: 503, j: {} as Json };
-      for (const [i, m] of fila.slice(0, 6).entries()) {
-        const resta = inicio + 125000 - Date.now();  // a função tem ~150 s no plano grátis
-        if (resta < 12000) break;
-        const t = await chamar(m, pedidoPara(m), Math.min(i === 0 ? 35000 : 25000, resta - 5000));
-        if (t.ok) {
-          r = t;
-          if (m !== modelo) { modelo = m; await salvarCfg(db, "gemini_modelo", m); }  // passa a usar o que respondeu
-          break;
+      const sistema = `${INSTRUCOES(hojeSP())}\n\n=== DADOS ===\n${await contexto(db, corpo.derivados)}`;
+      const [ck, gk] = [await cfg(db, "claude_key"), await cfg(db, "gemini_key")];
+      const provedor = (await cfg(db, "assistente_provedor")) || (ck ? "claude" : "gemini");
+      if (provedor === "claude" && ck) {
+        try {
+          return resp(200, await responderClaude(db, ck, (await cfg(db, "claude_modelo")) || CLAUDE_PADRAO, sistema, msgs, 85000));
+        } catch (e: any) {
+          // Claude fora do ar ou sobrecarregado: o Gemini (grátis) responde no lugar, se houver chave
+          if (!gk || ![429, 500, 502, 503, 504, 529].includes(e.status)) return resp(e.status === 401 ? 400 : 502, { erro: e.erro ?? String(e) });
+          const g = await responderGemini(db, gk, sistema, msgs, inicio);
+          return resp(g.status ?? 200, g.status ? { erro: g.erro } : { ...g, aviso: `${e.erro} Respondido pelo Gemini.` });
         }
-        if (t.status === 401 || t.status === 400 && !/model/i.test(t.j?.error?.message ?? "")) { r = t; break; }
-        if (r.status !== 429 || t.status === 429) r = t;  // guarda o erro mais útil
-        if (t.status === 404) await salvarCfg(db, "gemini_modelos", JSON.stringify(lista.filter((x) => x !== m)));
       }
-      if (!r.ok) return resp(r.status === 429 ? 429 : TEMPORARIO.includes(r.status) ? 503 : 502, { erro: erroGoogle(r.status, r.j) });
-      const textoDe = (ps: Json[]) => ps.filter((p: Json) => p.text && !p.thought).map((p: Json) => p.text).join("");
-      const partes: Json[] = [...(r.j?.candidates?.[0]?.content?.parts ?? [])];
-      let texto = textoDe(partes), motivo = r.j?.candidates?.[0]?.finishReason;
-      // resposta cortada pelo limite: pede a continuação (até 2 vezes, dentro do tempo da função)
-      for (let k = 0; k < 2 && motivo === "MAX_TOKENS" && texto.trim() && inicio + 125000 - Date.now() > 20000; k++) {
-        const c = await chamar(modelo, { ...pedidoPara(modelo), contents: [...msgs, { role: "model", parts: [{ text: texto }] },
-          { role: "user", parts: [{ text: "Continue exatamente de onde parou, sem repetir nada do que já escreveu." }] }] },
-          Math.min(35000, inicio + 125000 - Date.now() - 5000));
-        if (!c.ok) break;
-        const p2 = c.j?.candidates?.[0]?.content?.parts ?? [];
-        partes.push(...p2.filter((p: Json) => p.functionCall));
-        texto += textoDe(p2); motivo = c.j?.candidates?.[0]?.finishReason;
-      }
-      texto = texto.trim();
-      if (motivo === "MAX_TOKENS" && texto) texto += "\n\n_(A resposta ficou longa e foi cortada. Escreva \"continue\" para ver o resto.)_";
-      const acoes = partes.filter((p: Json) => p.functionCall).map((p: Json) => ({ tipo: p.functionCall.name, args: p.functionCall.args ?? {} }))
-        .filter((a: Json) => FUNCOES.some((f) => f.name === a.tipo));
-      return resp(200, { texto: texto || (acoes.length ? "Confira e confirme:" : motivo === "SAFETY" ? "Não consegui responder a isso." : "Sem resposta, tente reformular."), acoes, modelo, fim: motivo });
+      if (!gk) return resp(400, { erro: "Configure o assistente em Ajustes (chave do Claude ou do Gemini)" });
+      const g = await responderGemini(db, gk, sistema, msgs, inicio);
+      return resp(g.status ?? 200, g.status ? { erro: g.erro } : g);
     }
     return resp(400, { erro: "ação inválida" });
   } catch (e: any) {

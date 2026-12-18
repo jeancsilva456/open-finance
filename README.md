@@ -10,7 +10,7 @@ android/                         app (WebView + HTML/JS em app/src/main/assets/w
 supabase/functions/
   sync-pluggy/                   sincroniza contas, cartões, faturas, transações e investimentos (Pluggy)
   enviar-alertas/                resumo diário, cobrança a cada 2h e resumo semanal no Pushover
-  assistente/                    chat do app com o Gemini (chave guardada no servidor)
+  assistente/                    chat do app com o Claude (pago por uso) ou o Gemini (grátis, também reserva)
 sql/                             esquema e migrations do Supabase (referência)
 .github/workflows/android.yml    gera o APK e publica a Release app-vN a cada push na main
 ```
@@ -18,7 +18,7 @@ sql/                             esquema e migrations do Supabase (referência)
 - **Banco:** Supabase (Postgres) com RLS; só e-mails em `app_usuarios` acessam.
 - **Agendamentos (pg_cron, horário de Brasília):** rotina diária 00h10 · Pluggy atualizar 07h20 e sincronizar 07h55 ·
   resumo 10h e 16h · cobrança de vencidos a cada 2h (08h às 22h) · resumo semanal segunda 09h07.
-- **Segredos:** `config_interna` (cron token, Pushover, Gemini) e Edge Function secrets (`PLUGGY_CLIENT_ID`,
+- **Segredos:** `config_interna` (cron token, Pushover, Claude, Gemini) e Edge Function secrets (`PLUGGY_CLIENT_ID`,
   `PLUGGY_CLIENT_SECRET`, `PLUGGY_ITEM_IDS`). Nunca ficam no app.
 
 ## O app
@@ -33,7 +33,7 @@ sql/                             esquema e migrations do Supabase (referência)
 | **Plano** | saúde financeira, próximos 6 meses e sugestões · quitar dívidas (bola de neve, avalanche, híbrida) · pagar com cartão |
 | **+** | lançar dívida/conta ou recebimento |
 
-No topo: assistente (Gemini, com confirmação antes de lançar ou dar baixa) e Ajustes (sincronizar bancos, chave do Gemini).
+No topo: assistente (Claude ou Gemini, com confirmação antes de lançar ou dar baixa) e Ajustes (sincronizar bancos, chaves do assistente e gasto do mês).
 
 ## Gerar e instalar o APK
 Cada push na `main` roda **Actions › app-android** e publica a Release `app-vN` com `financas-N.apk`.

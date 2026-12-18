@@ -1130,8 +1130,31 @@ function editarReserva() {
   };
 }
 
+/** Bloco "Assistente" dos Ajustes: Claude (pago por uso) ou Gemini (grátis), chave e gasto do mês. */
+const MODELOS_CLAUDE = [["claude-sonnet-5-5", "Sonnet 5.5 · o melhor"], ["claude-haiku-5-5", "Haiku 5.5 · econômico"]];
+function blocoAssistente() {
+  const ia = E.ia, prov = E.iaAba || ia?.provedor || "claude", g = ia?.gasto;
+  const usd = (v) => `US$ ${num(v).toFixed(2).replace(".", ",")}`;
+  const st = !ia ? "Carregando…" : ia.configurado ? `✔ Usando ${ia.provedor === "claude" ? "Claude" : "Gemini"}${ia.modelo ? ` · ${esc(ia.modelo)}` : ""}` : "Sem chave configurada";
+  const claude = `<label>Modelo<select id="ia-modelo">${MODELOS_CLAUDE.map(([v, t]) => `<option value="${v}" ${(ia?.claudeModelo || "claude-sonnet-5-5") === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label>Chave da API da Anthropic<input id="ia-chave" type="password" autocomplete="off" autocapitalize="off" placeholder="${ia?.temClaude ? "trocar a chave (opcional)" : "sk-ant-…"}"></label>
+      <button class="btn primario" id="ia-salvar" data-prov="claude">${ia?.temClaude ? "Salvar" : "Salvar chave"}</button>
+      ${ia?.temClaude ? `<div class="det">Gasto em ${mesNome(g?.mes || hojeComp())}: <b>${usd(g?.usd)}</b> · ${num(g?.perguntas)} ${num(g?.perguntas) === 1 ? "pergunta" : "perguntas"}</div>` : ""}
+      <p class="mini">Custo aproximado por pergunta: Sonnet uns R$ 0,30 (R$ 0,06 se perguntar de novo em até 5 min); Haiku uns R$ 0,02. Crie a chave em platform.claude.com › API keys e compre créditos em Billing (pago por uso, sem mensalidade). Defina lá um limite de gasto mensal. Se o Claude estiver fora do ar, o Gemini responde no lugar.</p>`;
+  const gemini = `<label>Chave da API do Gemini<input id="ia-chave" type="password" autocomplete="off" autocapitalize="off" placeholder="${ia?.temGemini ? "trocar a chave (opcional)" : "AQ.… ou AIza…"}"></label>
+      <button class="btn primario" id="ia-salvar" data-prov="gemini">${ia?.temGemini ? "Usar o Gemini" : "Salvar chave"}</button>
+      <p class="mini">Grátis: crie em aistudio.google.com › Get API key. No plano grátis o Google pode usar e revisar o que é enviado (seus dados financeiros), e os modelos ficam sobrecarregados com frequência.</p>`;
+  return `<div class="bloco" id="bloco-ia">${cab("chat", "Assistente")}
+      <div class="det">${st}</div>
+      <div class="seg seg-mini"><button data-iaaba="claude" class="${prov === "claude" ? "ativo" : ""}">Claude</button><button data-iaaba="gemini" class="${prov === "gemini" ? "ativo" : ""}">Gemini (grátis)</button></div>
+      ${prov === "claude" ? claude : gemini}</div>`;
+}
+const iaStatus = () => chamarFuncao("assistente", { acao: "status" }).then((j) => { E.ia = j; E.iaOk = !!j.configurado; return j; });
+const redesenharIA = () => { const b = $("#bloco-ia"); if (b) b.outerHTML = blocoAssistente(); };
+
 /** Ajustes: bancos, notificações, assistente e saída. */
 function abrirAjustes() {
+  if (!E.ia) iaStatus().then(redesenharIA).catch(() => {});
   const s = E.d?.sync;
   const quandoSync = s ? `${dataBR(s.finalizado_em || s.iniciado_em).slice(0, 5)} às ${new Date(s.finalizado_em || s.iniciado_em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` : "";
   const stTxt = !s ? "Nenhuma sincronização ainda." : s.status === "rodando" ? "Sincronizando agora…"
@@ -1145,11 +1168,7 @@ function abrirAjustes() {
       <p class="mini">Automático todo dia às 07h55.</p></div>
     <div class="bloco">${cab("sino", "Notificações no Pushover")}
       <p class="mini">Resumo do dia às 10h e 16h e resumo da semana na segunda às 9h. No vencimento, um aviso por conta a cada 2h (08h às 22h) com o botão <b>Pagar no Mercado Pago</b>, até marcar como paga.</p></div>
-    <div class="bloco">${cab("chat", "Assistente (Gemini)")}
-      <div class="det">${E.iaOk ? `✔ Configurado${E.iaModelo ? ` · ${esc(E.iaModelo)}` : ""}` : E.iaOk === false ? "Sem chave configurada" : "Toque no balão no topo para conversar."}</div>
-      <label>Chave da API do Gemini<input id="ia-chave" type="password" autocomplete="off" autocapitalize="off" placeholder="${E.iaOk ? "trocar a chave" : "AQ.… ou AIza…"}"></label>
-      <button class="btn" id="ia-salvar">Salvar chave</button>
-      <p class="mini">Crie grátis em aistudio.google.com › Get API key › Copiar chave. A chave fica guardada no servidor, não no aparelho. No plano grátis, o Google pode usar e revisar o que é enviado (seus dados financeiros).</p></div>
+    ${blocoAssistente()}
     <button class="btn perigo" id="sair">${ic("sair")} Sair (${esc(sb.sessao?.email || "")})</button>
     <button class="btn" data-fechar>Fechar</button>`);
 }
@@ -1946,7 +1965,7 @@ async function salvarLancamento(form) {
 }
 
 
-/* ------------------------------------------------------------------ assistente (chat com o Gemini) */
+/* ------------------------------------------------------------------ assistente (chat com o Claude ou o Gemini) */
 E.chat = store.get("chat", []);
 const SUGESTOES_CHAT = ["Quanto gastei no mercado este mês?", "Quais contas vencem esta semana?", "Quanto consigo guardar em janeiro?",
   "Onde estou gastando mais que o normal?", "Lance uma conta de R$ 150 do dentista para dia 20"];
@@ -2018,11 +2037,13 @@ const salvarChat = () => store.set("chat", E.chat.slice(-30));
 function renderChat() {
   const el = $("#chat-msgs");
   if (!el) return;
+  const sub = $("#chat-sub");
+  if (sub) sub.textContent = `respostas com os dados do app${E.ia?.configurado && E.ia.modelo ? ` · ${E.ia.modelo}` : ""}`;
   const intro = `<div class="chat-intro">${ic("chat")}<b>Pergunte sobre suas finanças</b>
       <p>Respondo com os dados do app: contas, faturas, gastos por categoria, plano e projeção. Também lanço contas e marco como pagas, sempre com a sua confirmação.</p>
-      ${E.iaOk === false ? `<div class="aviso alerta">${ic("alerta")}<span>Falta a chave do Gemini. <a href="#" data-iaajustes>Configurar em Ajustes</a></span></div>` : ""}
+      ${E.iaOk === false ? `<div class="aviso alerta">${ic("alerta")}<span>Falta configurar o assistente (Claude ou Gemini). <a href="#" data-iaajustes>Configurar em Ajustes</a></span></div>` : ""}
       <div class="chips-chat">${SUGESTOES_CHAT.map((s) => `<button data-chatsug="${esc(s)}">${esc(s)}</button>`).join("")}</div></div>`;
-  el.innerHTML = (E.chat.length ? E.chat.map((m, i) => `<div class="msg ${m.papel}${m.erro ? " erro" : ""}">${mdLite(m.texto)}
+  el.innerHTML = (E.chat.length ? E.chat.map((m, i) => `<div class="msg ${m.papel}${m.erro ? " erro" : ""}">${mdLite(m.texto)}${m.modelo ? `<small class="msg-modelo">${esc(m.modelo)}${m.aviso ? " · Claude indisponível" : ""}</small>` : ""}
       ${(m.acoes || []).map((a, k) => `<div class="acao-chat ${a.estado || ""}">${descreverAcao(a)}${a.estado === "feito" ? `<div class="pos">✔ Feito</div>`
         : a.estado === "cancelado" ? `<div class="sub">Cancelado</div>` : `<div class="acoes-mini"><button class="acao" data-chatok="${i}:${k}">Confirmar</button>
         <button class="acao" data-chatnao="${i}:${k}">Cancelar</button></div>`}</div>`).join("")}</div>`).join("") : intro)
@@ -2033,7 +2054,7 @@ function renderChat() {
 async function abrirChat() {
   $("#chat").hidden = false; document.body.classList.add("com-chat");
   renderChat();
-  if (E.iaOk == null) chamarFuncao("assistente", { acao: "status" }).then((j) => { E.iaOk = !!j.configurado; E.iaModelo = j.modelo; renderChat(); }).catch(() => {});
+  if (!E.ia) iaStatus().then(renderChat).catch(() => {});
 }
 function fecharChat() { $("#chat").hidden = true; document.body.classList.remove("com-chat"); }
 
@@ -2046,9 +2067,10 @@ async function enviarChat(texto) {
       ? `\n[ações propostas: ${m.acoes.map((a) => `${a.tipo} ${JSON.stringify(a.args)} → ${a.estado || "aguardando confirmação"}`).join("; ")}]` : "") }));
     const j = await chamarFuncao("assistente", { acao: "perguntar", mensagens: historico, derivados: derivadosChat() });
     E.iaOk = true;
-    E.chat.push({ papel: "model", texto: j.texto || "", acoes: j.acoes || [] });
+    if (j.gasto && E.ia) E.ia.gasto = j.gasto;
+    E.chat.push({ papel: "model", texto: j.texto || "", acoes: j.acoes || [], modelo: j.modelo, aviso: j.aviso });
   } catch (e) {
-    if (/chave do Gemini/i.test(e.message)) E.iaOk = false;
+    if (/Configure o assistente|chave do Gemini/i.test(e.message)) E.iaOk = false;
     E.chat.push({ papel: "model", texto: `⚠ ${e.message}`, erro: true });
   }
   E.chatPensando = false; salvarChat(); renderChat();
@@ -3098,19 +3120,22 @@ document.addEventListener("click", (ev) => {
     "[data-periodo],[data-sopend],[data-linha],[data-cartao],[data-voltar],[data-segcartao],[data-fatura]," +
     "[data-novocartao],[data-compra],[data-excluircompra],[data-editcompra],[data-editfatura]," +
     "[data-ir],[data-reserva],[data-metameses],[data-lanc-receb]," +
-    "[data-chatsug],[data-chatok],[data-chatnao],[data-iaajustes],#ia-salvar," +
+    "[data-chatsug],[data-chatok],[data-chatnao],[data-iaajustes],[data-iaaba],#ia-salvar," +
     "[data-filtrocat],[data-segplano],#pt-salvar,[data-ptparc],[data-ptcartao],[data-ptexcluir],[data-ptincluir],[data-ptfeito]");
   if (!t) return;
   if (t.dataset.chatsug) return enviarChat(t.dataset.chatsug);
   if (t.dataset.chatok) { const [i, k] = t.dataset.chatok.split(":").map(Number); t.disabled = true; return executarAcaoChat(i, k); }
   if (t.dataset.chatnao) { const [i, k] = t.dataset.chatnao.split(":").map(Number); const a = E.chat[i]?.acoes?.[k]; if (a) a.estado = "cancelado"; salvarChat(); return renderChat(); }
   if (t.dataset.iaajustes !== undefined) { ev.preventDefault(); fecharChat(); return abrirAjustes(); }
+  if (t.dataset.iaaba) { E.iaAba = t.dataset.iaaba; return redesenharIA(); }
   if (t.id === "ia-salvar") {
-    const chave = $("#ia-chave").value.trim();
-    if (!chave) return toast("Cole a chave do Gemini");
-    t.disabled = true; t.textContent = "Testando a chave…";
-    return chamarFuncao("assistente", { acao: "chave", chave }).then((j) => { E.iaOk = true; E.iaModelo = j.modelo; fecharFolha(); toast(`Assistente pronto ✔ (${j.modelo})`); })
-      .catch((e) => { t.disabled = false; t.textContent = "Salvar chave"; toast(e.message); });
+    const prov = t.dataset.prov, chave = $("#ia-chave").value.trim(), modelo = $("#ia-modelo")?.value;
+    const tem = prov === "claude" ? E.ia?.temClaude : E.ia?.temGemini;
+    if (!chave && !tem) return toast(prov === "claude" ? "Cole a chave da Anthropic (sk-ant-…)" : "Cole a chave do Gemini");
+    t.disabled = true; t.textContent = chave ? "Testando a chave…" : "Salvando…";
+    const req = chave ? { acao: "chave", provedor: prov, chave, modelo } : { acao: "usar", provedor: prov, modelo };
+    return chamarFuncao("assistente", req).then((j) => iaStatus().then(() => { E.iaAba = null; redesenharIA(); toast(`Assistente pronto ✔ (${j.modelo})`); }))
+      .catch((e) => { t.disabled = false; t.textContent = "Salvar"; toast(e.message); });
   }
   if (t.dataset.filtrocat) { E.catsAbertas = true; E.busca = t.dataset.filtrocat; return render(); }
   if (t.dataset.segplano) { E.segPlano = t.dataset.segplano; if (E.aba !== "plano") { location.hash = "#plano"; return; } window.scrollTo(0, 0); return render(); }
