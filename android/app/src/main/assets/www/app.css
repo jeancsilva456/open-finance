@@ -503,3 +503,31 @@ i.deb, .leg i.deb { background: var(--c-deb); }
 .ciclo[open] > summary { margin-bottom: 6px; }
 .ciclo-lista .item { padding: 8px 0; }
 .ciclo.agora .ciclo-top b { color: var(--txt); }
+/* v20: quitação de dívidas */
+.seg button { font-size: 13px; padding-left: 6px; padding-right: 6px; }
+.est { border: 1px solid var(--linha); border-radius: 14px; padding: 12px; margin-top: 10px; }
+.est.ativa { border-color: var(--pri); box-shadow: 0 0 0 1px var(--pri) inset; }
+.est-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.est-top b { font-size: 16px; } .est-top small { width: 100%; color: var(--sub); font-size: 12px; }
+.est-ordem { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0; }
+.est-ordem span { font-size: 11.5px; background: color-mix(in srgb, var(--pri) 10%, transparent); color: var(--txt); border-radius: 8px; padding: 3px 7px; }
+.est-nums { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 6px 0; }
+.est-nums small { display: block; font-size: 10.5px; color: var(--sub); }
+.est-nums b { font-size: 13.5px; font-weight: 800; }
+.est-pc { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 11.5px; margin: 6px 0; }
+.est-pc p { margin: 2px 0; line-height: 1.3; }
+.est .acao { margin-top: 6px; }
+.qt-div { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--linha); margin: 0; color: var(--txt); font-size: 14px; }
+.qt-div:first-of-type { border-top: 0; }
+.qt-div input { width: 20px; height: 20px; margin: 0; flex: 0 0 auto; accent-color: var(--pri); }
+.qt-div .meio { flex: 1; min-width: 0; } .qt-div .meio small { display: block; font-size: 11.5px; color: var(--sub); }
+.qt-div.fora { opacity: .5; }
+.qt-tab { font-size: 12px; }
+.qt-tab .th, .qt-tab .tr { display: grid; grid-template-columns: 52px 62px 1fr 58px 26px; gap: 6px; align-items: start; padding: 7px 0; border-top: 1px solid var(--linha); }
+.qt-tab .th { color: var(--sub); font-weight: 700; font-size: 11px; border-top: 0; }
+.qt-tab .tr span:nth-child(2), .qt-tab .tr span:nth-child(4), .qt-tab .th span:nth-child(2), .qt-tab .th span:nth-child(4) { text-align: right; }
+.qt-tab .tr.feito { opacity: .55; }
+.qt-tab input { width: 18px; height: 18px; margin: 0; accent-color: var(--pri); }
+.dicas { margin: 4px 0 0; padding-left: 18px; font-size: 13.5px; line-height: 1.45; color: var(--txt); }
+.dicas li { margin: 6px 0; }
+.dicas li::marker { color: var(--pri); }

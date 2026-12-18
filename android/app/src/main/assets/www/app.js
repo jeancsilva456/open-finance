@@ -800,8 +800,10 @@ function graficoProjecao(pj, compacto = pj.length > 6) {
 function rPlano(el) {
   const seg = E.segPlano || "resumo";
   const segHtml = `<div class="seg"><button data-segplano="resumo" class="${seg === "resumo" ? "ativo" : ""}">Resumo</button>
+    <button data-segplano="quitar" class="${seg === "quitar" ? "ativo" : ""}">Quitar dívidas</button>
     <button data-segplano="ponte" class="${seg === "ponte" ? "ativo" : ""}">Pagar com cartão</button></div>`;
   if (seg === "ponte") { el.innerHTML = segHtml + rPonte(); return; }
+  if (seg === "quitar") { el.innerHTML = segHtml + rQuitar(); return; }
   const s = saude(), a = aporte(), r = reserva(), dv = divisaoRenda(), rr = rendaRef(), nm = mesNome(E.comp);
   const pj = projecao6(), fg = folgas(), sug = sugestoes();
 
@@ -2032,6 +2034,11 @@ function derivadosChat() {
         return { salvo: sd.salvo, salario_fixo: c.base, certificacao: c.cert, horas_plantao: num(sd.dados.plantao_horas), plantao: c.plantao, hora_extra: c.he,
           outros_recebimentos: c.extras, descontos: c.desc, bruto: c.bruto, liquido: c.liquido, valor_hora_plantao: cent(c.valorPlantao),
           entradas_mes: sm.entradas, saidas_mes: sm.saidas, resultado_mes: sm.resultado, situacao: sm.rotulo }; })(),
+      quitacao_dividas: (() => { const q = estrategiasQuitacao(), e = q.r[quitCfg().estrategia || q.rec];
+        return { estrategia: e.nome, recomendada: q.r[q.rec].nome, total_dividas: q.total, juros_mes: q.jurosMes,
+          dividas: q.ds.map((d) => `${d.nome}: saldo ${d.saldo}, ${d.n} parcelas de ${d.parcela}, ${d.taxa}% a.m.${d.estimada ? " (estimada)" : ""}`),
+          comparacao: Object.values(q.r).map((x) => `${x.nome}: juros ${x.sim.juros}, quita tudo ${x.sim.fim}, sem juros caros ${x.sim.fimJuros}, ordem ${x.ordem.map((d) => d.nome).join(" > ")}`),
+          plano: e.sim.linhas.slice(0, 12).map((l) => `${l.comp}: parcelas ${l.parcelas}, extra ${l.destino.map((x) => `${x.valor} ${x.nome}`).join(", ") || 0}, reserva ${l.guardar}, quitadas ${l.quitadas.join(", ")}`) }; })(),
       contas_por_salario: (() => { const { agora, ciclos } = ciclosSalario(3);
         return { antes_do_proximo_salario: { ate: agora.ate, contas: agora.total, saldo_em_conta: agora.saldo, sobra: agora.sobra },
           ciclos: ciclos.map((c) => ({ salario_data: c.sal.data, salario: c.sal.valor, estimado: c.sal.estimado, paga_contas_de: c.de, ate: c.ate,
@@ -2376,6 +2383,252 @@ function cardCiclos(n = 3) {
     ${ciclos.some((c) => c.fimEstimado) ? `<p class="mini">* fim estimado em 30 dias: lance ou programe o salário seguinte (aba Salário).</p>` : ""}
   </div>`;
 }
+
+/* ------------------------------------------------------------------ quitação de dívidas: bola de neve, avalanche e híbrida */
+/** Saldo devedor de um parcelamento: valor presente das parcelas que faltam (sem juros = soma das parcelas). */
+function saldoDevedor(parcela, n, taxa) {
+  const i = taxa / 100;
+  return cent(i > 0 ? parcela * (1 - Math.pow(1 + i, -n)) / i : parcela * n);
+}
+const ESTRATEGIAS = {
+  neve: { nome: "Bola de neve", curta: "menor saldo primeiro" },
+  avalanche: { nome: "Avalanche", curta: "maior juro primeiro" },
+  hibrida: { nome: "Híbrida", curta: "urgentes, vitórias rápidas e depois juros" },
+};
+/** Ordem de ataque (para onde vai o dinheiro extra). Dívidas com juro até "minimo" % a.m. não recebem extra na avalanche e na
+ *  híbrida: guardar rende mais (o que sobra vai para a reserva). A bola de neve ataca todas, das menores para as maiores. */
+function ordemQuitacao(estrategia, dividas, extra, minimo = 1.0) {
+  const l = [...dividas];
+  if (estrategia === "neve") return l.sort((a, b) => a.saldo - b.saldo || b.taxa - a.taxa);
+  if (estrategia === "avalanche") return l.filter((d) => d.taxa > minimo).sort((a, b) => b.taxa - a.taxa || a.saldo - b.saldo);
+  // híbrida: 1) juros de emergência (≥ 5% a.m.: cheque especial, rotativo, parcelamento de fatura);
+  // 2) vitórias rápidas: dívidas pequenas (até 3 meses de extra) somem logo e liberam a parcela; 3) o resto pelo maior juro
+  const lim = Math.max(3 * num(extra), 1500);
+  const urg = l.filter((d) => d.taxa >= 5).sort((a, b) => b.taxa - a.taxa);
+  const rapidas = l.filter((d) => d.taxa < 5 && d.saldo <= lim).sort((a, b) => a.saldo - b.saldo);
+  const juros = l.filter((d) => d.taxa < 5 && d.saldo > lim && d.taxa > minimo).sort((a, b) => b.taxa - a.taxa || a.saldo - b.saldo);
+  return [...urg, ...rapidas, ...juros];
+}
+/** Simula mês a mês. Cada dívida paga a parcela normal; o extra (+ parcelas das já quitadas, se "rolar") vai para a 1ª da ordem.
+ *  cfg: { inicio:"AAAA-MM", extra, extraDesde:"AAAA-MM", aporte (no 1º mês), rolar:true, meses:120 } */
+function simularQuitacao(dividas, ordem, cfg) {
+  const ds = dividas.map((d) => ({ ...d, s: d.saldo, juros: 0, pago: 0, fim: null }));
+  const alvo = ordem.map((o) => ds.find((d) => d.chave === o.chave));
+  const linhas = []; let jurosTot = 0, liberado = 0, libProx = 0, reserva = 0, rendTot = 0; // parcela de quem acabou só fica livre no mês seguinte
+  for (let k = 0; k < (cfg.meses || 120); k++) {
+    const comp = addMeses(cfg.inicio + "-01", k).slice(0, 7);
+    const vivos = ds.filter((d) => d.s > 0.005);
+    if (!vivos.length && !(cfg.ate && comp <= cfg.ate)) break; // depois de quitar, segue até o horizonte guardando
+    liberado += libProx; libProx = 0;
+    let parcelas = 0, juros = 0;
+    for (const d of vivos) {
+      const j = cent(d.s * d.taxa / 100); d.s = cent(d.s + j); d.juros += j; juros += j;
+      const p = Math.min(d.s, d.parcela > 0 ? d.parcela : j); // sem parcela (cheque especial): o mínimo é o juro do mês
+      d.s = cent(d.s - p); d.pago += p; parcelas += p;
+      if (d.s <= 0.005 && !d.fim) { d.s = 0; d.fim = comp; if (cfg.rolar !== false && d.parcela > 0) libProx += d.parcela; }
+    }
+    jurosTot += juros;
+    let pote = cent((comp >= (cfg.extraDesde || cfg.inicio) ? num(cfg.extra) : 0) + (k === 0 ? num(cfg.aporte) : 0) + (cfg.rolar !== false ? liberado : 0));
+    const extraUsado = []; let poteIni = pote;
+    for (const d of alvo) {
+      if (pote <= 0.005) break;
+      if (d.s <= 0.005) continue;
+      const v = Math.min(pote, d.s); d.s = cent(d.s - v); d.pago += v; pote = cent(pote - v); extraUsado.push({ nome: d.nome, valor: cent(v) });
+      if (d.s <= 0.005 && !d.fim) { d.s = 0; d.fim = comp; if (cfg.rolar !== false && d.parcela > 0) libProx += d.parcela; }
+    }
+    const guardar = cent(pote); // sem alvo que valha a pena: vai para a reserva, que rende
+    const rende = cent(reserva * num(cfg.rendReserva ?? 0.9) / 100); rendTot += rende; reserva = cent(reserva + rende + guardar);
+    linhas.push({ comp, parcelas: cent(parcelas), extra: cent(poteIni - pote), guardar, reserva, total: cent(parcelas + poteIni - pote), juros: cent(juros),
+      destino: extraUsado, quitadas: ds.filter((d) => d.fim === comp).map((d) => d.nome), saldo: cent(soma(ds, (d) => d.s)) });
+  }
+  const fim = ds.every((d) => d.fim) ? ds.map((d) => d.fim).sort().at(-1) : null;
+  const caras = ds.filter((d) => d.taxa > num(cfg.minimo ?? 1)); // "livre de juros caros": acima do que a reserva rende
+  const fimJuros = caras.every((d) => d.fim) ? caras.map((d) => d.fim).sort().at(-1) || cfg.inicio : null;
+  return { linhas, juros: cent(jurosTot), rendimento: cent(rendTot), custo: cent(jurosTot - rendTot), fim, fimJuros, dividas: ds, reserva,
+    primeira: ds.filter((d) => d.fim).sort((a, b) => a.fim.localeCompare(b.fim))[0] || null };
+}
+
+const normQ = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const QUIT_PADRAO = { extra: 500, extraDesde: null, aporte: null, rolar: true, minimo: 1.0, rendReserva: 0.9, estrategia: null, fora: [], dentro: [], taxas: {}, feitos: {} };
+const quitCfg = () => ({ ...QUIT_PADRAO, ...(E.plan?.quitacao || {}) });
+/** Juro mensal típico quando a dívida não tem taxa cadastrada (estimativa; o usuário corrige no app). */
+function taxaPadrao(nome, cat) {
+  const t = normQ(`${nome} ${cat || ""}`);
+  if (/cheque|rotativo|parcelamento de fatura/.test(t)) return 8;
+  if (/\bpan\b|auto|veicul|carro|moto|\bbv\b/.test(t)) return 2.0;
+  if (/vitta|imovel|apto|apartamento|constru|habitac|casa propria/.test(t)) return 1.0;
+  if (/financ|divida|emprest|credito pessoal|consignado|bradesco|nubank/.test(t)) return 3.5;
+  return 0;
+}
+/** Dívidas que podem entrar no plano: parcelamentos pendentes (agrupados) + cheque especial (conta corrente negativa). */
+function dividasQuitacao() {
+  return memo("quitDiv", () => {
+    const cfg = quitCfg(), grupos = new Map();
+    for (const d of (E.todas?.dividas || []).filter((x) => x.status !== "pago")) {
+      const k = d.grupo_id || `${chaveTxt(d.descricao)}|${d.total_parcelas || ""}`;
+      if (!grupos.has(k)) grupos.set(k, []);
+      grupos.get(k).push(d);
+    }
+    const out = [];
+    for (const [k, l] of grupos) {
+      l.sort((a, b) => a.data_vencimento.localeCompare(b.data_vencimento));
+      const d0 = l[0], nome = d0.descricao.replace(/\s*\(?\d+\/\d+\)?\s*$/, ""), n = l.length, parcela = num(d0.valor);
+      const taxaCad = Math.max(...l.map((x) => num(x.taxa_juros_mensal)));
+      const taxa = taxaCad > 0 ? taxaCad : cfg.taxas[k] != null ? num(cfg.taxas[k]) : taxaPadrao(nome, d0.categoria);
+      const padraoDentro = !d0.recorrente && ((n >= 2 && !/aluguel|condom/.test(normQ(nome))) || /financ|divida|emprest/.test(normQ(d0.categoria || "")) || taxaCad >= 2);
+      const dentro = cfg.dentro.includes(k) || (padraoDentro && !cfg.fora.includes(k));
+      out.push({ chave: k, nome, categoria: d0.categoria, parcela, n, taxa, estimada: !(taxaCad > 0) && cfg.taxas[k] == null, ids: l.map((x) => x.id),
+        saldo: saldoDevedor(parcela, n, taxa), prox: d0.data_vencimento, ultima: l.at(-1).data_vencimento, dentro, recorrente: !!d0.recorrente });
+    }
+    for (const c of (E.d?.contas || []).filter((x) => x.tipo === "CHECKING" && num(x.saldo) < 0)) {
+      const k = `cheque:${c.id}`, taxa = cfg.taxas[k] != null ? num(cfg.taxas[k]) : 8;
+      out.push({ chave: k, nome: `Cheque especial ${nomeCartao(c)}`, categoria: "Cheque especial", parcela: 0, n: 0, taxa, estimada: cfg.taxas[k] == null,
+        saldo: cent(-num(c.saldo)), dentro: !cfg.fora.includes(k), cheque: true, ids: [] });
+    }
+    return out.sort((a, b) => b.dentro - a.dentro || b.taxa - a.taxa || b.saldo - a.saldo);
+  });
+}
+/** Roda as 3 estratégias e um cenário "sem plano" (só as parcelas; cheque especial continua). */
+function estrategiasQuitacao() {
+  return memo("quitEst", () => {
+    const cfg = quitCfg(), ds = dividasQuitacao().filter((d) => d.dentro);
+    const inicio = hojeComp(), cheque = cent(soma(ds.filter((d) => d.cheque), (d) => d.saldo));
+    const aporte = cfg.aporte != null ? num(cfg.aporte) : cheque;
+    const extraDesde = cfg.extraDesde || inicio;
+    const nMax = Math.max(1, ...ds.map((d) => d.n));
+    const ate = addMeses(inicio + "-01", nMax - 1).slice(0, 7);
+    const base = { inicio, extra: cfg.extra, extraDesde, aporte, rolar: cfg.rolar, rendReserva: cfg.rendReserva, minimo: cfg.minimo, ate, meses: 120 };
+    const sem = simularQuitacao(ds, [], { inicio, extra: 0, aporte: 0, rolar: false, ate, meses: nMax, rendReserva: 0 });
+    const r = {};
+    for (const e of Object.keys(ESTRATEGIAS)) {
+      const ordem = ordemQuitacao(e, ds, cfg.extra, cfg.minimo);
+      const sim = simularQuitacao(ds, ordem, base);
+      const prim = sim.linhas.find((l) => l.extra > 0 || l.guardar > 0);
+      r[e] = { ...ESTRATEGIAS[e], chave: e, ordem, sim, orcamento: prim ? cent(prim.parcelas + prim.extra + prim.guardar) : 0,
+        orcamentoDepois: (() => { const l = sim.linhas.find((x) => x.comp >= extraDesde && x.comp > inicio); return l ? cent(l.parcelas + l.extra + l.guardar) : 0; })() };
+    }
+    // recomendada: a de menor custo líquido (juros − rendimento da reserva); se a diferença for pequena, a híbrida (motivação sem perder dinheiro)
+    const porCusto = Object.values(r).sort((a, b) => a.sim.custo - b.sim.custo);
+    const rec = porCusto[0].chave !== "hibrida" && r.hibrida.sim.custo - porCusto[0].sim.custo < 300 ? "hibrida" : porCusto[0].chave;
+    return { ds, sem, r, rec, aporte, cheque, extraDesde, ate, total: cent(soma(ds, (d) => d.saldo)),
+      jurosMes: cent(soma(ds, (d) => d.saldo * d.taxa / 100)) };
+  });
+}
+const TXT_EST = {
+  neve: { pro: ["Vitórias rápidas: dívidas somem logo e dão motivação", "Menos boletos para controlar cedo"],
+    contra: ["Pode deixar a dívida mais cara rendendo juros por mais tempo", "Antecipa até dívida sem juros (dinheiro que renderia guardado)"] },
+  avalanche: { pro: ["Menor custo total: ataca primeiro o juro mais alto", "Não antecipa o que tem juro baixo; o resto vai para a reserva"],
+    contra: ["A primeira dívida pode demorar a sumir (menos motivação)", "Depende das taxas estarem corretas"] },
+  hibrida: { pro: ["Elimina primeiro o que é emergência (cheque especial, rotativo)", "Pega vitórias rápidas pequenas e depois segue pelo juro"],
+    contra: ["Custa um pouco mais que a avalanche pura se houver muitas vitórias rápidas", "Exige rever a ordem quando entrar dívida nova"] },
+};
+const mesCurto = (c) => `${maiusc(MESES[+c.slice(5, 7) - 1].slice(0, 3))}/${c.slice(2, 4)}`;
+
+function rQuitar() {
+  const cfg = quitCfg(), q = estrategiasQuitacao(), escolhida = cfg.estrategia || q.rec, e = q.r[escolhida], todas = dividasQuitacao();
+  if (!todas.length) return `<div class="card"><p class="mini">Nenhuma dívida parcelada ou cheque especial encontrado. Lance seus parcelamentos em Dívidas.</p></div>`;
+  const card = (x) => `<div class="est ${x.chave === escolhida ? "ativa" : ""}">
+    <div class="est-top"><b>${x.nome}</b>${x.chave === q.rec ? `<span class="pill pago">recomendada</span>` : ""}<small>${x.curta}</small></div>
+    <div class="est-ordem">${x.ordem.length ? x.ordem.map((d, i) => `<span>${i + 1}. ${esc(d.nome)}</span>`).join("") : "<span>só as parcelas</span>"}</div>
+    <div class="est-nums">
+      <div><small>Por mês</small><b class="num">${brl(x.orcamentoDepois || x.orcamento)}</b></div>
+      <div><small>Juros</small><b class="num">${brl(x.sim.juros)}</b></div>
+      <div><small>Quita tudo</small><b>${x.sim.fim ? mesCurto(x.sim.fim) : "—"}</b></div>
+      <div><small>Sem juros caros</small><b>${x.sim.fimJuros ? mesCurto(x.sim.fimJuros) : "—"}</b></div>
+    </div>
+    <div class="est-pc"><div>${TXT_EST[x.chave].pro.map((t) => `<p class="pos">+ ${t}</p>`).join("")}</div><div>${TXT_EST[x.chave].contra.map((t) => `<p class="crit">− ${t}</p>`).join("")}</div></div>
+    <p class="mini">Custo líquido até ${mesCurto(q.ate)}: ${brl(x.sim.custo)} (juros − ${brl(x.sim.rendimento)} que a reserva rende)</p>
+    ${x.chave === escolhida ? `<span class="mini pos">✔ plano em uso</span>` : `<button class="acao" data-quitest="${x.chave}">Usar esta</button>`}
+  </div>`;
+  const linhas = e.sim.linhas.filter((l) => l.comp <= (e.sim.fim || q.ate) || l.extra > 0).slice(0, 24);
+  return `
+  <div class="card hero">
+    <div class="rotulo">Dívidas no plano</div>
+    <div class="valor num crit">${brl(q.total)}</div>
+    <div class="sub2">${q.ds.length} ${q.ds.length === 1 ? "dívida" : "dívidas"} · juros de ~${brl(q.jurosMes)} por mês · sem plano, ${brl(q.sem.juros)} de juros até ${mesCurto(q.ate)}</div>
+  </div>
+
+  <div class="card">${cab("ajustes", "Quanto vai para as dívidas")}
+    <div class="linha2"><label>Extra por mês (R$)<input id="qt-extra" inputmode="decimal" value="${vIn(cfg.extra)}"></label>
+      <label>A partir de<input id="qt-desde" type="month" value="${esc(q.extraDesde)}"></label></div>
+    <label>Aporte agora (R$)<input id="qt-aporte" inputmode="decimal" value="${vIn(q.aporte)}" placeholder="0,00"></label>
+    <label class="check"><input type="checkbox" id="qt-rolar" ${cfg.rolar ? "checked" : ""}> Quando uma dívida acabar, a parcela dela vai para a próxima (efeito bola de neve)</label>
+    <label>Não antecipar dívida com juros até (% a.m.)<input id="qt-min" inputmode="decimal" value="${vIn(cfg.minimo)}"></label>
+    <p class="mini">Abaixo disso compensa mais guardar (a reserva rende ~${String(cfg.rendReserva).replace(".", ",")}% a.m. líquido).</p>
+    <button class="btn primario" id="qt-salvar">Recalcular</button>
+  </div>
+
+  <div class="card">${cab("lista", "Suas dívidas", `<button class="acao" data-quittaxas>taxas</button>`)}
+    ${todas.map((d) => `<label class="qt-div ${d.dentro ? "" : "fora"}"><input type="checkbox" data-quitdentro="${esc(d.chave)}" ${d.dentro ? "checked" : ""}>
+      <span class="meio"><b>${esc(d.nome)}</b><small>${d.cheque ? "sem parcela fixa" : `${d.n}× ${brl(d.parcela)} · até ${mesCurto(d.ultima.slice(0, 7))}`} · ${String(d.taxa).replace(".", ",")}% a.m.${d.estimada ? " (estimada)" : ""}</small></span>
+      <b class="num">${brl(d.saldo)}</b></label>`).join("")}
+    <p class="mini">Saldo = valor que falta hoje (parcelas trazidas a valor presente pela taxa). Desmarque o que não é dívida (ex.: aluguel, contas fixas).</p>
+  </div>
+
+  <div class="card">${cab("grafico", "Comparação das estratégias")}${["neve", "avalanche", "hibrida"].map((k) => card(q.r[k])).join("")}</div>
+
+  <div class="card">${cab("calendario", `Plano mês a mês · ${e.nome}`)}
+    <div class="qt-tab"><div class="th"><span>Mês</span><span>Parcelas</span><span>Extra → para onde</span><span>Saldo</span><span>✓</span></div>
+    ${linhas.map((l) => `<div class="tr ${cfg.feitos[l.comp] ? "feito" : ""}"><span>${mesCurto(l.comp)}</span><span class="num">${kBRL(l.parcelas)}</span>
+      <span>${l.destino.length ? l.destino.map((x) => `${kBRL(x.valor)} ${esc(x.nome)}`).join("<br>") : l.guardar > 0 ? "" : "—"}${l.guardar > 0 ? `${l.destino.length ? "<br>" : ""}${kBRL(l.guardar)} reserva` : ""}
+        ${l.quitadas.length ? `<br><b class="pos">✔ quita ${l.quitadas.map(esc).join(", ")}</b>` : ""}</span>
+      <span class="num">${kBRL(l.saldo)}</span><span><input type="checkbox" data-quitfeito="${l.comp}" ${cfg.feitos[l.comp] ? "checked" : ""}></span></div>`).join("")}</div>
+    <p class="mini">Marque ✓ quando fizer o pagamento do mês. Antecipar parcelas: peça ao banco a "amortização antecipada" com desconto dos juros (direito do consumidor no CDC, art. 52).</p>
+  </div>
+
+  <div class="card">${cab("dica", "Dicas para sair das dívidas")}<ul class="dicas">
+    <li>Cheque especial e rotativo primeiro: são os juros mais altos do mercado (até 8% a.m. no cheque especial). Pague com o próximo salário.</li>
+    <li>Evite a "ponte no cartão" (pagar contas no cartão a ~5% a.m.): ela troca uma conta sem juros por uma dívida cara.</li>
+    <li>Quando uma parcela acabar, não aumente o padrão de vida: mantenha o mesmo valor indo para a próxima dívida.</li>
+    <li>Peça a quitação antecipada com desconto e o saldo devedor atualizado antes de pagar. Compare com a taxa real do contrato.</li>
+    <li>Dívida com juro menor que o rendimento da reserva (~1% a.m.) não precisa ser antecipada: guarde a diferença.</li>
+    <li>Monte uma reserva mínima (1 mês de contas) em paralelo, para não voltar ao cheque especial no primeiro imprevisto.</li>
+  </ul></div>`;
+}
+function salvarQuit(mud) { return salvarPlano("quitacao", { ...(E.plan?.quitacao || {}), ...mud }); }
+function editarTaxasQuit() {
+  const ds = dividasQuitacao();
+  abrirFolha(`<h3>Juros de cada dívida</h3><p class="sub">% ao mês. Veja no contrato ou no app do banco (CET mensal). As marcadas como estimadas usam médias de mercado.</p>
+    <div class="orc-edit">${ds.map((d) => `<label class="orc-lin"><span>${esc(d.nome)}<small>${d.estimada ? "estimada" : "informada"} · saldo ${brl(d.saldo)}</small></span>
+      <input data-quittaxa="${esc(d.chave)}" inputmode="decimal" value="${vIn(d.taxa)}"></label>`).join("")}</div>
+    <button class="btn primario" id="f-ok">Salvar</button><button class="btn" data-fechar>Cancelar</button>`);
+  $("#f-ok").onclick = () => executar(async () => {
+    const taxas = { ...quitCfg().taxas };
+    for (const i of document.querySelectorAll("[data-quittaxa]")) {
+      const v = lerNum(i.value), d = ds.find((x) => x.chave === i.dataset.quittaxa);
+      if (isNaN(v) || v < 0 || !d) continue;
+      if (Math.abs(v - d.taxa) < 0.0001 && !d.estimada) continue;
+      if (d.ids.length) await sb.atualizar("dividas_compromissos", `id=in.(${d.ids.join(",")})`, { taxa_juros_mensal: v });
+      else taxas[d.chave] = v;
+    }
+    await salvarQuit({ taxas });
+  }, "Taxas salvas ✔");
+}
+document.addEventListener("click", (ev) => {
+  const t = ev.target.closest("[data-quitest],#qt-salvar,[data-quittaxas]");
+  if (!t) return;
+  if (t.dataset.quitest) return executar(() => salvarQuit({ estrategia: t.dataset.quitest }), "Estratégia escolhida ✔");
+  if (t.dataset.quittaxas !== undefined) return editarTaxasQuit();
+  if (t.id === "qt-salvar") {
+    const ex = lerNum($("#qt-extra").value), ap = $("#qt-aporte").value.trim() === "" ? 0 : lerNum($("#qt-aporte").value), mi = lerNum($("#qt-min").value);
+    if ([ex, ap, mi].some((v) => isNaN(v) || v < 0)) return toast("Valor inválido");
+    return executar(() => salvarQuit({ extra: ex, aporte: ap, minimo: mi, extraDesde: $("#qt-desde").value || null, rolar: $("#qt-rolar").checked }), "Plano recalculado ✔");
+  }
+});
+document.addEventListener("change", (ev) => {
+  const t = ev.target;
+  if (t.dataset?.quitdentro) {
+    const k = t.dataset.quitdentro, c = quitCfg();
+    const fora = new Set(c.fora), dentro = new Set(c.dentro);
+    if (t.checked) { fora.delete(k); dentro.add(k); } else { dentro.delete(k); fora.add(k); }
+    return executar(() => salvarQuit({ fora: [...fora], dentro: [...dentro] }), t.checked ? "Incluída no plano" : "Fora do plano");
+  }
+  if (t.dataset?.quitfeito) {
+    const f = { ...quitCfg().feitos }; if (t.checked) f[t.dataset.quitfeito] = true; else delete f[t.dataset.quitfeito];
+    return executar(() => salvarQuit({ feitos: f }), t.checked ? "Mês marcado como feito ✔" : "Desmarcado");
+  }
+});
+
 
 /* ------------------------------------------------------------------ aba Salário */
 const SAL_PADRAO = { base: 10500, cert_pct: 5, plantao_horas: 94, he_horas: 0, he_pct: 50, extras: [], descontos: [] };
