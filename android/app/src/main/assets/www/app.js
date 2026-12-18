@@ -1004,10 +1004,21 @@ function faturaPrevista(c, comp) {
   const ant = fats.filter((f) => f.competencia < hc).sort((a, b) => b.competencia.localeCompare(a.competencia)).slice(0, 3);
   const media = ant.length ? soma(ant, (f) => f.valor_total) / ant.length : 0;
   const conhecido = soma(abertas, (f) => f.valor_total) + proj;
-  // a fatura que ainda está aberta não passa do que já tem mais o limite que sobra no cartão
+  // limites do cartão: o que está usado hoje (compras e parcelas que ainda vão vencer)
+  const temLim = c.limite_total != null && c.limite_disponivel != null && num(c.limite_total) > 0;
+  const usado = temLim ? Math.max(0, num(c.limite_total) - num(c.limite_disponivel)) : null;
   const aberta = comp === faturaDaCompra(c, hojeISO())?.venc?.slice(0, 7);
-  const teto = aberta && c.limite_disponivel != null ? conhecido + Math.max(0, num(c.limite_disponivel)) : Infinity;
-  const valor = Math.max(conhecido, Math.min(media, teto));
+  if (aberta) {
+    // fatura aberta: vale o valor atual dela. Sem fatura no banco, o que está usado no limite
+    // menos faturas anteriores não pagas e parcelas que caem depois
+    if (abertas.length || !temLim) return { valor: cent(conhecido), venc, estimada: false };
+    const anteriores = soma(fats.filter((f) => f.competencia < comp && f.status !== "paga"), (f) => f.valor_total);
+    const depois = soma(projecoes().filter((p) => p.conta_id === c.id && p.comp > comp), (p) => p.valor);
+    return { valor: cent(Math.max(conhecido, usado - anteriores - depois)), venc, estimada: true };
+  }
+  // meses seguintes: média das últimas faturas, a não ser que o cartão esteja quase parado (menos de 10% da média usada)
+  const parado = temLim && media > 0 && usado < media * 0.1;
+  const valor = parado ? conhecido : Math.max(conhecido, media);
   return { valor: cent(valor), venc, estimada: valor > conhecido };
 }
 
