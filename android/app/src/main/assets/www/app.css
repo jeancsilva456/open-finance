@@ -553,3 +553,5 @@ i.deb, .leg i.deb { background: var(--c-deb); }
 .resumo-card.pos .rc-valor { color: var(--pos); }
 .resumo-card .rc-linha { font-size: 12px; color: var(--sub); line-height: 1.35; }
 @media (max-width: 360px) { .resumo-grade { grid-template-columns: 1fr; } }
+.proj { color: var(--sub); font-style: italic; }
+.tab-linha.proj { opacity: .65; font-style: italic; }

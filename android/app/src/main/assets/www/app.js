@@ -273,7 +273,7 @@ const mesNome = (c) => MESES[+c.slice(5, 7) - 1];
 const kBRL = (v) => (Math.abs(v) >= 1000 ? (v / 1000).toFixed(Math.abs(v) >= 10000 ? 0 : 1).replace(".", ",") + " mil" : String(Math.round(v)));
 const memo = (k, fn) => { const C = (E.cache ||= {}); return k in C ? C[k] : (C[k] = fn()); };
 
-/** Resumo de uma competência: entradas, saídas (pagas + pendentes + estimadas) e resultado. */
+/** Resumo de uma competência: entradas, saídas reais (lançadas + parcelas já compradas) e resultado. Contas fixas ainda não lançadas ficam à parte (estDiv, projeção). */
 function mesResumo(comp = E.comp) {
   return memo(`mes:${comp}`, () => {
     const atual = comp === E.comp && E.d;
@@ -285,15 +285,16 @@ function mesResumo(comp = E.comp) {
     const est = recorrentesEstimadas(comp);
     const vr = (r) => (num(r.valor_recebido) !== 0 ? num(r.valor_recebido) : num(r.valor_previsto));
     const entradas = cent(soma(receb, vr)), recebidas = cent(soma(receb.filter((r) => r.status === "recebido"), vr));
-    const div = cent(soma(divs, (d) => d.valor) + soma(est, (e) => e.valor));
+    const div = cent(soma(divs, (d) => d.valor));
     const fat = cent(soma(fats, (f) => f.valor_total) + soma(proj, (p) => p.valor));
     const pagas = cent(soma(divs.filter((d) => d.status === "pago"), (d) => d.valor) + soma(fats.filter((f) => f.status === "paga"), (f) => f.valor_total)
       + (gastosCarregados(comp) ? gastosDoMes(comp).conta : 0));
     const deb = gastosCarregados(comp) ? gastosDoMes(comp).conta : 0; // débito/Pix/boletos da conta que são gasto
     const saidas = cent(div + fat + deb);
     return { comp, receb, divs, fats, proj, est, entradas, recebidas, previstas: cent(entradas - recebidas), div, fat, deb, saidas,
-      pagas, pend: cent(saidas - pagas), resultado: cent(entradas - saidas), estimado: cent(soma(est, (e) => e.valor) + soma(proj, (p) => p.valor)),
-      nPend: divs.filter((d) => d.status !== "pago").length + fats.filter((f) => f.status !== "paga").length + est.length + proj.length,
+      divReal: cent(soma(divs, (d) => d.valor)), estDiv: cent(soma(est, (e) => e.valor)),
+      pagas, pend: cent(saidas - pagas), resultado: cent(entradas - saidas), estimado: cent(soma(est, (e) => e.valor)),
+      nPend: divs.filter((d) => d.status !== "pago").length + fats.filter((f) => f.status !== "paga").length + proj.length,
       nReceber: receb.filter((r) => r.status !== "recebido").length };
   });
 }
@@ -445,11 +446,11 @@ function saude() {
   });
 }
 
-/** Próximos 6 meses: compromissos já conhecidos (dívidas, faturas, parcelas e contas fixas) x renda. */
+/** Próximos 6 meses (projeção): compromissos lançados + contas fixas pelo último valor x renda. */
 function projecao6() {
   return Array.from({ length: 6 }, (_, k) => {
     const c = addMeses(E.comp + "-01", k).slice(0, 7), m = mesResumo(c), rr = rendaRef(c);
-    return { comp: c, div: m.div, fat: m.fat, saidas: m.saidas, renda: rr.valor, rendaEst: rr.estimada };
+    return { comp: c, div: cent(m.div + m.estDiv), fat: m.fat, saidas: cent(m.saidas + m.estDiv), renda: rr.valor, rendaEst: rr.estimada };
   });
 }
 
@@ -624,7 +625,8 @@ function heroSaldo() {
       <div class="valor num ${sa.valor < 0 ? "crit" : ""}">${brl(sa.valor)}</div>
       <div class="sub2">${origem}${nMov ? ` · ${nMov === 1 ? "1 movimento depois" : `${nMov} movimentos depois`}` : ""}</div>
       ${ag && ag.total > 0 ? `<div class="kv"><span>Contas até o próximo salário${ag.ate ? ` (${ddmm(addDias(ag.ate, 1))})` : ""}</span><b class="num">${brl(-ag.total)}</b></div>
-      <div class="kv forte"><span>${ag.sobra >= 0 ? "Sobra" : "Falta"}</span><b class="num ${ag.sobra >= 0 ? "pos" : "crit"}">${brl(Math.abs(ag.sobra))}</b></div>` : ""}
+      <div class="kv forte"><span>${ag.sobra >= 0 ? "Sobra" : "Falta"}</span><b class="num ${ag.sobra >= 0 ? "pos" : "crit"}">${brl(Math.abs(ag.sobra))}</b></div>
+      ${ag.proj.total ? `<p class="mini proj">Projeção, fora da conta: +${brl(ag.proj.total)} de contas fixas ainda não lançadas (${esc(ag.proj.lista.map((e) => e.desc).join(", "))}). Se vierem, sobra ${brl(ag.sobra - ag.proj.total)}.</p>` : ""}` : ""}
       <details class="mov-saldo"><summary>Como chegamos nesse valor</summary>
         <ul><li><span>${sa.manual ? "Saldo informado" : "Saldo no banco"}</span><b class="num">${brl(sa.banco)}</b></li>
           ${sa.entradas.map((x) => linha(x, "+")).join("")}${sa.saidas.map((x) => linha(x, "−")).join("")}</ul>
@@ -777,7 +779,7 @@ function rPainel(el) {
       <div class="sub2">entradas ${brl(m.entradas)} · saídas ${brl(m.saidas)}</div>
       ${pilha([["div", m.div], ["fat", m.fat], ["deb", m.deb], ["sobra", Math.max(0, m.resultado)]], base, m.resultado < 0 && m.entradas > 0 ? m.entradas : null)}
       ${legenda([["div", `Contas ${brl(m.div)}`], ["fat", `Cartões ${brl(m.fat)}`], ...(m.deb ? [["deb", `Débito/Pix ${brl(m.deb)}`]] : []), [m.resultado < 0 ? "falta" : "sobra", `${m.resultado < 0 ? "Falta" : "Sobra"} ${brl(Math.abs(m.resultado))}`]])}
-      ${m.estimado > 0 ? `<p class="mini nota">Inclui ${brl(m.estimado)} estimados (contas fixas e parcelas ainda não lançadas).</p>` : ""}
+      ${m.estimado > 0 ? `<p class="mini nota proj">Projeção, fora da conta: +${brl(m.estimado)} de contas fixas ainda não lançadas.</p>` : ""}
       ${aviso}
       <div class="kv"><span>Falta pagar${m.nPend ? ` (${m.nPend} ${m.nPend === 1 ? "conta" : "contas"})` : ""}</span><b class="num">${brl(m.pend)}</b></div>
       <div class="kv"><span>Falta receber</span><b class="num">${brl(m.previstas)}</b></div>
@@ -804,7 +806,7 @@ function rPainel(el) {
 function rResumo(el) {
   const hc = hojeComp(), prox = addMeses(hc + "-01", 1).slice(0, 7), np = mesNome(prox);
   const sa = saldoAgora(), ag = ciclosSalario(1).agora, g = guardado();
-  const m = mesResumo(prox), contas = cent(m.div + m.fat), pagas = m.pagas, falta = cent(contas - pagas);
+  const m = mesResumo(prox), contas = cent(m.divReal + m.fat), pagas = m.pagas, falta = cent(contas - pagas);
   const sal = salariosDatas().find((s) => s.comp === prox);
   const salProg = !!(sal && sal.estimado);
   const card = (cls, ic_, tit, valor, linhas, alvo) => `<${alvo ? `button class="card resumo-card ${cls}" ${alvo}` : `div class="card resumo-card ${cls}"`}>
@@ -816,8 +818,8 @@ function rResumo(el) {
        ag && ag.total > 0 && ag.sobra != null ? `${ag.sobra >= 0 ? "sobra" : "falta"} <b class="${ag.sobra >= 0 ? "pos" : "crit"}">${brl(Math.abs(ag.sobra))}</b> depois das contas até ${ddmm(addDias(ag.ate, 1))}` : ""],
       `data-ir="painel"`)}
     ${card("", "pagar", `Contas de ${np}`, brl(contas),
-      [`${m.nPend} ${m.nPend === 1 ? "conta a pagar" : "contas a pagar"}${pagas > 0 ? ` · ${brl(pagas)} já pagas` : ""}`,
-       `dívidas ${brl(m.div)} · cartões ${brl(m.fat)}`, m.estimado > 0 ? `inclui ${brl(m.estimado)} estimados` : "", pagas > 0 ? `falta pagar <b>${brl(falta)}</b>` : ""],
+      [`dívidas ${brl(m.divReal)} · cartões ${brl(m.fat)}`, pagas > 0 ? `${brl(pagas)} já pagas · falta <b>${brl(falta)}</b>` : "",
+       m.estDiv > 0 ? `<span class="proj">projeção: +${brl(m.estDiv)} de contas fixas ainda não lançadas</span>` : ""],
       `data-ir="contas" data-segalvo="dividas"`)}
     ${card("", "receber", `Salário de ${np}`, sal ? brl(sal.valor) : "—",
       [sal ? `${salProg ? "estimado" : sal.recebido ? "recebido" : "programado"} · cai em ${ddmm(sal.data)}` : "ainda não programado",
@@ -907,7 +909,7 @@ function rPlano(el) {
       ${fg.length ? `<ul class="lista folgas">${fg.map((f) => `<li class="item"><span class="ic-cat">🎉</span><div class="meio"><div class="tit">A partir de ${compCurta(f.comp)}</div>
         <div class="det">${esc(f.itens.slice(0, 3).join(", "))}${f.itens.length > 3 ? ` e mais ${f.itens.length - 3}` : ""}</div></div>
         <div class="dir"><div class="v num pos">+${brl(f.valor)}/mês</div></div></li>`).join("")}</ul>` : ""}
-      <p class="mini">Só compromissos já conhecidos: dívidas, faturas, parcelas e contas fixas estimadas. Gastos novos no cartão não entram.</p>
+      <p class="mini">Projeção: dívidas lançadas, faturas e parcelas já compradas, mais contas fixas pelo último valor. Compras novas no cartão não entram.</p>
     </div>
 
     <div class="card">${cab("dica", "Sugestões")}
@@ -1001,25 +1003,20 @@ function faturaPrevista(c, comp) {
   if (comp <= hc) return { valor: cent(soma(abertas, (f) => f.valor_total)), venc, estimada: false };
   if (reais.some((f) => f.status === "paga")) return { valor: 0, venc, estimada: false };
   const proj = soma(projecoes().filter((p) => p.conta_id === c.id && p.comp === comp), (p) => p.valor);
-  const ant = fats.filter((f) => f.competencia < hc).sort((a, b) => b.competencia.localeCompare(a.competencia)).slice(0, 3);
-  const media = ant.length ? soma(ant, (f) => f.valor_total) / ant.length : 0;
   const conhecido = soma(abertas, (f) => f.valor_total) + proj;
-  // limites do cartão: o que está usado hoje (compras e parcelas que ainda vão vencer)
-  const temLim = c.limite_total != null && c.limite_disponivel != null && num(c.limite_total) > 0;
-  const usado = temLim ? Math.max(0, num(c.limite_total) - num(c.limite_disponivel)) : null;
+  // fatura aberta sem registro no banco: o que está usado no limite do cartão, menos faturas anteriores não pagas
+  // e parcelas que caem depois (dado do banco, não estimativa)
   const aberta = comp === faturaDaCompra(c, hojeISO())?.venc?.slice(0, 7);
-  if (aberta) {
-    // fatura aberta: vale o valor atual dela. Sem fatura no banco, o que está usado no limite
-    // menos faturas anteriores não pagas e parcelas que caem depois
-    if (abertas.length || !temLim) return { valor: cent(conhecido), venc, estimada: false };
+  const temLim = c.limite_total != null && c.limite_disponivel != null && num(c.limite_total) > 0;
+  if (aberta && !abertas.length && temLim) {
+    const usado = Math.max(0, num(c.limite_total) - num(c.limite_disponivel));
     const anteriores = soma(fats.filter((f) => f.competencia < comp && f.status !== "paga"), (f) => f.valor_total);
     const depois = soma(projecoes().filter((p) => p.conta_id === c.id && p.comp > comp), (p) => p.valor);
-    return { valor: cent(Math.max(conhecido, usado - anteriores - depois)), venc, estimada: true };
+    const v = Math.max(conhecido, usado - anteriores - depois);
+    return { valor: cent(v), venc, estimada: false, peloLimite: v > conhecido };
   }
-  // meses seguintes: média das últimas faturas, a não ser que o cartão esteja quase parado (menos de 10% da média usada)
-  const parado = temLim && media > 0 && usado < media * 0.1;
-  const valor = parado ? conhecido : Math.max(conhecido, media);
-  return { valor: cent(valor), venc, estimada: valor > conhecido };
+  // demais meses: só o que já está comprado (parcelas); compras novas não entram
+  return { valor: cent(conhecido), venc, estimada: false, soParcelas: !abertas.length };
 }
 
 /** Entradas e saídas previstas, dia a dia, de hoje até o fim do 6º mês. */
@@ -1043,12 +1040,12 @@ function eventosCaixa() {
       ev.push({ data: dataEv(d.data_vencimento), valor: -num(d.valor), tipo: "divida", ref: `d${d.id}`, id: d.id, venc: d.data_vencimento,
         desc: d.descricao, cat: d.categoria, chave: chaveTxt(d.descricao) });
     for (const c of comps.slice(1)) for (const e of recorrentesEstimadas(c))
-      ev.push({ data: e.venc, valor: -e.valor, tipo: "divida", ref: `e${e.id}`, venc: e.venc, desc: e.nome, cat: e.categoria, est: true, chave: chaveTxt(e.nome) });
+      ev.push({ data: e.venc, valor: -e.valor, tipo: "divida", ref: `e${e.id}`, venc: e.venc, desc: e.nome, cat: e.categoria, est: true, proj: true, chave: chaveTxt(e.nome) });
     // faturas dos cartões
     for (const c of E.d.contas.filter((x) => x.tipo === "CREDIT_CARD")) for (const comp of comps) {
       const f = faturaPrevista(c, comp);
       if (f.valor > 0 && f.venc && f.venc >= desde && f.venc <= fim)
-        ev.push({ data: dataEv(f.venc), valor: -f.valor, tipo: "fatura", desc: `Fatura ${nomeCartao(c)}${f.estimada ? " (estimada)" : ""}`, conta: c, est: f.estimada });
+        ev.push({ data: dataEv(f.venc), valor: -f.valor, tipo: "fatura", desc: `Fatura ${nomeCartao(c)}${f.peloLimite ? " (pelo limite usado)" : f.soParcelas ? " (parcelas já compradas)" : ""}`, conta: c });
     }
     return ev;
   });
@@ -1210,7 +1207,7 @@ function rPonte() {
       <div class="tab-mes"><div class="th"><span>Mês</span><span>Menor saldo</span><span>Com plano</span><span>No cartão</span></div>
       ${p.meses.map((m) => `<div class="tr"><span>${compCurta(m.comp)}</span><span class="num ${m.sem.saldo < p.meta ? "crit" : ""}">${kBRL(m.sem.saldo)}</span>
         <span class="num ${m.com.saldo < p.meta - 0.5 ? "alerta" : "pos"}">${kBRL(m.com.saldo)}</span><span class="num">${m.ops.length ? kBRL(soma(m.ops, (o) => o.valor)) : "—"}</span></div>`).join("")}</div>
-      <p class="mini">Inclui faturas estimadas pela média dos últimos 3 meses de cada cartão, contas fixas e as entradas previstas. O que vai para o cartão volta como fatura no mês seguinte: confira se o plano não empurra o aperto para frente.</p>
+      <p class="mini">Projeção: faturas pelo valor atual e parcelas já compradas, contas fixas pelo último valor e as entradas previstas. O que vai para o cartão volta como fatura no mês seguinte: confira se o plano não empurra o aperto para frente.</p>
     </div>`;
 
   const r1000 = (x) => brl(1000 * x);
@@ -1506,7 +1503,7 @@ function detalheLinha(tipo, id) {
   if (tipo === "projecao") {
     const r = linhasDividas().find((x) => x.tipo === "projecao" && x.id === id) || projecoes().find((x) => x.id === id);
     if (!r) return;
-    abrirFolha(`<h3>${esc(r.nome)}</h3><p class="sub">${compTitulo(r.comp)} · estimado ${brl(r.valor)}</p>
+    abrirFolha(`<h3>${esc(r.nome)}</h3><p class="sub">${compTitulo(r.comp)} · parcelas já compradas: ${brl(r.valor)}</p>
       <ul class="lista">${r.itens.map((p) => `<li class="item"><div class="meio"><div class="tit">${esc(p.estabelecimento)}</div>
       <div class="det">parcela ${p.parcela_atual + difMeses(p.comp, r.comp)} de ${p.total_parcelas}</div></div>
       <div class="dir"><div class="v num">${brl(p.valor)}</div></div></li>`).join("")}</ul>
@@ -1516,7 +1513,7 @@ function detalheLinha(tipo, id) {
   if (tipo === "estimada") {
     const r = linhasDividas().find((x) => x.tipo === "estimada" && x.id === id);
     if (!r) return;
-    abrirFolha(`<h3>${esc(r.nome)}</h3><p class="sub">${maiusc(compTitulo(r.comp))} · estimado ${brl(r.valor)}</p>
+    abrirFolha(`<h3>${esc(r.nome)}</h3><p class="sub">${maiusc(compTitulo(r.comp))} · projeção pelo último valor: ${brl(r.valor)}</p>
       <div class="aviso">Conta fixa. O app lança automaticamente no dia 1º de ${mesNome(r.comp)}, com o último valor (${compCurta(r.base.competencia)}).
       Depois disso dá para editar o valor e marcar como paga.</div>
       <button class="btn" data-fechar>Fechar</button>`);
@@ -1543,9 +1540,10 @@ function rContas(el) {
 
 function htmlDividas() {
   const linhas = linhasDividas();
-  const total = linhas.reduce((s, r) => s + r.valor, 0);
-  const pago = linhas.filter((r) => ehPago(r.status)).reduce((s, r) => s + r.valor, 0);
-  const proj = linhas.filter((r) => r.tipo === "projecao" || r.tipo === "estimada").reduce((s, r) => s + r.valor, 0);
+  const reais = linhas.filter((r) => r.tipo !== "estimada");
+  const total = reais.reduce((s, r) => s + r.valor, 0);
+  const pago = reais.filter((r) => ehPago(r.status)).reduce((s, r) => s + r.valor, 0);
+  const proj = linhas.filter((r) => r.tipo === "estimada").reduce((s, r) => s + r.valor, 0);
   const mesTit = compTitulo(E.comp).replace(/^./, (x) => x.toUpperCase());
   const rotulo = { anteriores: `Antes de ${compCurta(E.comp)}`, mes: mesTit, futuros: `Depois de ${compCurta(E.comp)}` }[E.periodo];
   let html = `<div class="seg seg-mini">
@@ -1560,7 +1558,7 @@ function htmlDividas() {
         <div class="mini">Pago<b class="num pos">${brl(pago)}</b></div>
         <div class="mini">Pendente<b class="num ${total - pago > 0 ? "crit" : ""}">${brl(total - pago)}</b></div>
       </div>
-      ${proj > 0 ? `<p class="mini" style="margin:10px 0 0">Inclui ${brl(proj)} estimados: parcelas futuras dos cartões e contas fixas que ainda serão lançadas.</p>` : ""}
+      <p class="mini" style="margin:10px 0 0">Só o que está lançado e as parcelas já compradas nos cartões.${proj > 0 ? ` <span class="proj">Projeção à parte: +${brl(proj)} de contas fixas que ainda serão lançadas (linhas em itálico, fora do total).</span>` : ""}</p>
     </div>`;
   if (!linhas.length) return html + `<div class="card vazio">Nada neste período.</div>`;
   const grupos = new Map();
@@ -1570,14 +1568,15 @@ function htmlDividas() {
     <div class="tab-cab"><span>Dívida</span><span>Venc.</span><span>Valor</span></div>`;
   for (const comp of ordem) {
     const rs = grupos.get(comp);
-    const sub = rs.reduce((s, r) => s + r.valor, 0), subPend = rs.filter((r) => !ehPago(r.status)).reduce((s, r) => s + r.valor, 0);
+    const rr = rs.filter((r) => r.tipo !== "estimada");
+    const sub = rr.reduce((s, r) => s + r.valor, 0), subPend = rr.filter((r) => !ehPago(r.status)).reduce((s, r) => s + r.valor, 0);
     if (E.periodo !== "mes") {
       html += `<div class="tab-grupo"><span>${compTitulo(comp)}</span><span class="num">${brl(sub)}${subPend !== sub ? ` · pend. ${brl(subPend)}` : ""}</span></div>`;
     }
     html += rs.map((r) => `
-      <div class="tab-linha ${ehPago(r.status) ? "paga" : ""}" data-linha="${r.tipo}:${r.id}">
+      <div class="tab-linha ${ehPago(r.status) ? "paga" : ""} ${r.tipo === "estimada" ? "proj" : ""}" data-linha="${r.tipo}:${r.id}">
         <div class="nome"><div class="tit">${r.tipo === "divida" || r.tipo === "estimada" ? emoji(r.categoria) : avatar(r.conta || { nome: r.nome.replace(/^(Fatura|Parcelas futuras ·) /, "") }, true)} ${esc(r.nome)}</div>
-          <div class="det">${r.tipo === "projecao" || r.tipo === "estimada" ? `<span class="pill">estimado</span>` : `<span class="pill ${r.status}">${r.status}</span>`}${r.extra ? ` ${esc(r.extra)}` : ""}${r.juros ? ` · <b class="${r.juros >= 5 ? "crit" : ""}">${r.juros.toFixed(2).replace(".", ",")}% a.m.</b>` : ""}</div></div>
+          <div class="det">${r.tipo === "estimada" ? `<span class="pill">projeção</span>` : r.tipo === "projecao" ? `<span class="pill">parcela já comprada</span>` : `<span class="pill ${r.status}">${r.status}</span>`}${r.extra ? ` ${esc(r.extra)}` : ""}${r.juros ? ` · <b class="${r.juros >= 5 ? "crit" : ""}">${r.juros.toFixed(2).replace(".", ",")}% a.m.</b>` : ""}</div></div>
         <div class="venc num">${dataBR(r.venc).slice(0, 5)}</div>
         <div class="valor num">${brl(r.valor)}</div>
       </div>`).join("");
@@ -2418,22 +2417,24 @@ function salariosDatas() {
 function ciclosSalario(n = 3) {
   return memo(`ciclos:${n}`, () => {
     const hoje = hojeISO(), sal = salariosDatas().filter((s) => s.data >= hoje && !s.recebido);
-    const contas = eventosCaixa().filter((e) => e.valor < 0).map((e) => ({ ...e, venc: e.venc || e.data, valor: -e.valor }));
-    const janela = (de, ate) => contas.filter((e) => e.data >= de && e.data <= ate).sort((a, b) => a.data.localeCompare(b.data) || b.valor - a.valor);
+    const todas = eventosCaixa().filter((e) => e.valor < 0).map((e) => ({ ...e, venc: e.venc || e.data, valor: -e.valor }));
+    const contas = todas.filter((e) => !e.proj), projs = todas.filter((e) => e.proj);
+    const janela = (de, ate, l = contas) => l.filter((e) => e.data >= de && e.data <= ate).sort((a, b) => a.data.localeCompare(b.data) || b.valor - a.valor);
+    const projDe = (de, ate) => { const l = janela(de, ate, projs); return { lista: l, total: cent(soma(l, (e) => e.valor)) }; };
     const porMes = (l) => { const m = new Map(); for (const e of l) { const c = e.data.slice(0, 7); m.set(c, cent((m.get(c) || 0) + e.valor)); } return [...m.entries()]; };
     const saldo = saldoConta();
     // antes do próximo salário: o que vence até a véspera sai do saldo em conta
     const prox = sal[0];
     const agoraAte = prox ? addDias(prox.data, -1) : fimDoMes(hoje);
     const lAgora = janela(hoje, agoraAte), tAgora = cent(soma(lAgora, (e) => e.valor));
-    const agora = { de: hoje, ate: agoraAte, contas: lAgora, total: tAgora, porMes: porMes(lAgora), saldo, sobra: saldo == null ? null : cent(saldo - tAgora) };
+    const agora = { de: hoje, ate: agoraAte, contas: lAgora, total: tAgora, porMes: porMes(lAgora), saldo, sobra: saldo == null ? null : cent(saldo - tAgora),
+      proj: projDe(hoje, agoraAte) };
     let acum = agora.sobra ?? 0;
     const ciclos = sal.slice(0, n).map((s, i) => {
       const prox2 = sal[i + 1], ate = prox2 ? addDias(prox2.data, -1) : addDias(s.data, 30);
       const l = janela(s.data, ate), total = cent(soma(l, (e) => e.valor)), sobra = cent(s.valor - total);
       acum = cent(acum + sobra);
-      return { sal: s, de: s.data, ate, fimEstimado: !prox2, contas: l, total, porMes: porMes(l), sobra, acumulado: acum,
-        estimadas: cent(soma(l.filter((e) => e.est), (e) => e.valor)) };
+      return { sal: s, de: s.data, ate, fimEstimado: !prox2, contas: l, total, porMes: porMes(l), sobra, acumulado: acum, proj: projDe(s.data, ate) };
     });
     return { agora, ciclos };
   });
@@ -2441,7 +2442,7 @@ function ciclosSalario(n = 3) {
 const ddmm = (iso) => dataBR(iso).slice(0, 5);
 function listaContasCiclo(l) {
   return `<ul class="lista ciclo-lista">${l.map((e) => `<li class="item"><div class="meio"><div class="tit">${esc(e.desc)}</div>
-    <div class="det">${e.venc < hojeISO() ? `<span class="crit">venceu ${ddmm(e.venc)}</span>` : `vence ${ddmm(e.venc)}`}${e.est ? " · estimada" : ""}</div></div>
+    <div class="det">${e.venc < hojeISO() ? `<span class="crit">venceu ${ddmm(e.venc)}</span>` : `vence ${ddmm(e.venc)}`}</div></div>
     <div class="dir"><div class="v num">${brl(e.valor)}</div></div></li>`).join("")}</ul>`;
 }
 function blocoCiclo(c, aberto = false) {
@@ -2454,7 +2455,8 @@ function blocoCiclo(c, aberto = false) {
       <div class="ciclo-res"><span>Contas ${brl(c.total)}</span><b class="num ${c.sobra < 0 ? "crit" : "pos"}">${c.sobra < 0 ? "Falta" : "Sobra"} ${brl(Math.abs(c.sobra))}</b></div>
     </summary>
     ${meses}
-    ${c.estimadas ? `<p class="mini">Inclui ${brl(c.estimadas)} estimados (contas fixas ainda não lançadas e faturas previstas).</p>` : ""}
+    ${c.proj.total ? `<p class="mini proj">Projeção, fora do total: +${brl(c.proj.total)} de contas fixas ainda não lançadas (${esc(c.proj.lista.map((e) => e.desc).join(", "))}).</p>` : ""}
+    <p class="mini">Faturas futuras contam só as parcelas já compradas; compras novas entram quando acontecerem.</p>
     ${listaContasCiclo(c.contas)}
     <div class="kv"><span>Acumulado depois deste salário</span><b class="num ${c.acumulado < 0 ? "crit" : ""}">${brl(c.acumulado)}</b></div>
   </details>`;
