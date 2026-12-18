@@ -547,8 +547,9 @@ function cartoes() {
   });
 }
 /** Saldo das contas correntes como o banco informou na última sincronização. */
+const contasNoSaldo = () => E.d.contas.filter((c) => c.tipo === "CHECKING" && c.saldo != null && !c.fora_do_saldo);
 const saldoBanco = () => {
-  const cc = E.d.contas.filter((c) => c.tipo === "CHECKING" && c.saldo != null);
+  const cc = contasNoSaldo();
   return cc.length ? cent(cc.reduce((s, c) => s + num(c.saldo), 0)) : null;
 };
 /** Pagamento que não tira dinheiro das contas correntes: no cartão (sai na fatura) ou entre as próprias contas. */
@@ -559,7 +560,8 @@ function saldoAgora() {
   return memo("saldoAgora", () => {
     const banco = saldoBanco();
     if (banco == null) return null;
-    const ext = E.todas?.ext || [];
+    const contasFora = new Set(E.d.contas.filter((c) => c.fora_do_saldo).map((c) => c.id));
+    const ext = (E.todas?.ext || []).filter((t) => !contasFora.has(t.conta_id));
     // extrato lido até: o último dia que o banco trouxe (o que vier depois ainda não está no saldo do banco)
     const sync = (E.d.sync?.finalizado_em || E.d.sync?.iniciado_em || "").slice(0, 10);
     const ate = ext.reduce((m, t) => (t.data > m ? t.data : m), "") || (sync ? addDias(sync, -1) : addDias(hojeISO(), -1));
@@ -585,8 +587,14 @@ function cardSaldoAgora() {
   if (!sa) return "";
   const linha = (x, sinal) => `<li><span>${dataBR(x.data).slice(0, 5)} · ${esc(x.desc)}${x.forma ? ` <small>(${esc(x.forma)})</small>` : ""}</span><b class="num ${sinal === "+" ? "pos" : ""}">${sinal}${brl(x.valor)}</b></li>`;
   const cs = ciclosSalario(1), ag = cs.agora;
+  const contasSaldo = E.d.contas.filter((c) => c.tipo === "CHECKING" && c.saldo != null && (num(c.saldo) !== 0 || c.fora_do_saldo));
+  const foraTxt = contasSaldo.filter((c) => c.fora_do_saldo).map((c) => String(c.nome || c.instituicao).trim()).join(", ");
   return `<div class="card saldo-agora">${cab("carteira", "Saldo agora", `<b class="num cab-v ${sa.valor < 0 ? "neg" : ""}">${brl(sa.valor)}</b>`)}
     <div class="kv"><span>No banco (extrato lido até ${dataBR(sa.ate).slice(0, 5)})</span><b class="num">${brl(sa.banco)}</b></div>
+    <details class="mov-saldo"><summary>Contas no saldo${foraTxt ? ` · fora: ${esc(foraTxt)}` : ""}</summary>
+      <ul>${contasSaldo.map((c) => `<li><span>${esc(String(c.nome || c.instituicao).trim())}${c.fora_do_saldo ? " <small>(fora do saldo)</small>" : ""}</span>
+        <span><b class="num">${brl(c.saldo)}</b> <button class="acao" data-forasaldo="${c.id}">${c.fora_do_saldo ? "contar" : "tirar"}</button></span></li>`).join("")}</ul>
+      <p class="mini">Tire do saldo a conta cujo dinheiro já está separado (por exemplo, a que só paga uma dívida).</p></details>
     ${sa.entradas.length ? `<div class="kv"><span>+ Recebido depois disso</span><b class="num pos">${brl(sa.totE)}</b></div>` : ""}
     ${sa.saidas.length ? `<div class="kv"><span>− Pago depois disso</span><b class="num">${brl(-sa.totS)}</b></div>` : ""}
     ${sa.entradas.length || sa.saidas.length || sa.fora.length ? `<details class="mov-saldo"><summary>${sa.entradas.length + sa.saidas.length} ${sa.entradas.length + sa.saidas.length === 1 ? "movimento" : "movimentos"}${sa.fora.length ? ` · ${sa.fora.length} fora do saldo` : ""}</summary>
@@ -3182,13 +3190,19 @@ document.addEventListener("click", (ev) => {
     "[data-periodo],[data-sopend],[data-linha],[data-cartao],[data-voltar],[data-segcartao],[data-fatura]," +
     "[data-novocartao],[data-compra],[data-excluircompra],[data-editcompra],[data-editfatura]," +
     "[data-ir],[data-reserva],[data-metameses],[data-lanc-receb]," +
-    "[data-chatsug],[data-chatok],[data-chatnao],[data-iaajustes],[data-iaaba],#ia-salvar," +
+    "[data-chatsug],[data-chatok],[data-chatnao],[data-iaajustes],[data-iaaba],[data-forasaldo],#ia-salvar," +
     "[data-filtrocat],[data-segplano],#pt-salvar,[data-ptparc],[data-ptcartao],[data-ptexcluir],[data-ptincluir],[data-ptfeito]");
   if (!t) return;
   if (t.dataset.chatsug) return enviarChat(t.dataset.chatsug);
   if (t.dataset.chatok) { const [i, k] = t.dataset.chatok.split(":").map(Number); t.disabled = true; return executarAcaoChat(i, k); }
   if (t.dataset.chatnao) { const [i, k] = t.dataset.chatnao.split(":").map(Number); const a = E.chat[i]?.acoes?.[k]; if (a) a.estado = "cancelado"; salvarChat(); return renderChat(); }
   if (t.dataset.iaajustes !== undefined) { ev.preventDefault(); fecharChat(); return abrirAjustes(); }
+  if (t.dataset.forasaldo) {
+    const c = E.d.contas.find((x) => String(x.id) === t.dataset.forasaldo);
+    if (!c) return;
+    return executar(() => sb.atualizar("contas_conectadas", `id=eq.${c.id}`, { fora_do_saldo: !c.fora_do_saldo }),
+      c.fora_do_saldo ? "Conta volta para o saldo ✔" : "Conta fora do saldo ✔");
+  }
   if (t.dataset.iaaba) { E.iaAba = t.dataset.iaaba; return redesenharIA(); }
   if (t.id === "ia-salvar") {
     const prov = t.dataset.prov, chave = $("#ia-chave").value.trim(), modelo = $("#ia-modelo")?.value;
