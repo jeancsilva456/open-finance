@@ -238,7 +238,7 @@ async function carregarHistorico(c) {
 
 async function carregarTodas() {
   const opc = (p) => p.catch((e) => { if (e.message === "401") throw e; return []; });
-  const [dividas, faturas, parc, receb, plan, sal, inv, ext] = await Promise.all([
+  const [dividas, faturas, parc, receb, plan, sal, inv, ext, cof] = await Promise.all([
     sb.get("dividas_compromissos", "order=data_vencimento.asc"),
     sb.get("faturas_cartao", "select=*,contas_conectadas(nome,instituicao)&order=data_vencimento.asc"),
     sb.get("transacoes_cartao", "select=id,estabelecimento,valor,parcela_atual,total_parcelas,data_compra,categoria," +
@@ -248,8 +248,9 @@ async function carregarTodas() {
     opc(sb.get("salario_mes", "order=competencia.asc")),
     opc(sb.get("investimentos", "order=saldo.desc")),
     opc(sb.get("transacoes_conta", `select=conta_id,data,divida_id,fatura_id&data=gte.${addDias(hojeISO(), -45)}&order=data.desc&limit=3000`)),
+    opc(sb.get("v_cofrinho_mov", "select=conta_id,data,cofrinho,delta&order=data.asc,id.desc&limit=5000")), // no mesmo dia, id maior = mais cedo (a Pluggy grava do mais novo para o mais antigo)
   ]);
-  E.todas = { dividas, faturas, parc, receb, sal, inv, ext };
+  E.todas = { dividas, faturas, parc, receb, sal, inv, ext, cof };
   E.planLocal = !plan;
   E.plan = plan ? Object.fromEntries(plan.map((r) => [r.chave, r.valor])) : (store.get("plano", {}) || {});
   E.txFatura = {};
@@ -555,58 +556,71 @@ const saldoBanco = () => {
 };
 /** Pagamento que não tira dinheiro das contas correntes: no cartão (sai na fatura) ou entre as próprias contas. */
 const naoSaiDoSaldo = (forma) => /cart[aã]o|transfer/i.test(forma || "");
-/** Saldo agora: o do banco até o último dia lido do extrato, mais o que foi confirmado como recebido e
- *  menos o que foi marcado como pago depois disso (o que o extrato já trouxe não entra de novo). */
+/** Cofrinhos (Mercado Pago): saldo pelos movimentos do extrato ("Dinheiro reservado/retirado <cofrinho>").
+ *  Com um valor confirmado, parte dele e soma o que mexeu depois; sem, usa o mínimo que os movimentos garantem. */
+function cofrinhos() {
+  return memo("cofrinhos", () => {
+    const cfg = E.plan?.cofrinhos || {}, por = new Map();
+    for (const m of E.todas?.cof || []) { if (!por.has(m.cofrinho)) por.set(m.cofrinho, []); por.get(m.cofrinho).push(m); }
+    const fora = new Set((E.d?.contas || []).filter((c) => c.fora_do_saldo).map((c) => c.id));
+    const itens = [...por.entries()].map(([nome, ms]) => {
+      const c = cfg[nome] || {}, confirmado = c.valor != null && !!c.data;
+      let saldo;
+      if (confirmado) saldo = num(c.valor) + soma(ms.filter((m) => m.data > c.data), (m) => m.delta);
+      else { let acc = 0, min = 0; for (const m of ms) { acc += num(m.delta); min = Math.min(min, acc); } saldo = acc - min; }
+      return { nome, saldo: cent(Math.max(0, saldo)), estimado: !confirmado, fin: c.fin || "saldo", conta_id: ms[0].conta_id,
+        ultimo: ms.at(-1).data, desde: confirmado ? c.data : null, foraConta: fora.has(ms[0].conta_id) };
+    }).filter((i) => i.saldo > 0 || !i.estimado || i.fin !== "saldo").sort((a, b) => b.saldo - a.saldo);
+    const noSaldo = itens.filter((i) => i.fin === "saldo" && !i.foraConta);
+    return { itens, noSaldo, guardados: itens.filter((i) => i.fin !== "saldo"), total: cent(soma(noSaldo, (i) => i.saldo)),
+      estimado: noSaldo.some((i) => i.estimado) };
+  });
+}
+/** Saldo agora, automático: contas correntes no saldo + cofrinhos, como o banco informou até o último dia lido do extrato,
+ *  mais o que foi confirmado como recebido e menos o que foi marcado como pago depois disso. */
 function saldoAgora() {
   return memo("saldoAgora", () => {
-    const banco = saldoBanco();
+    const conta = saldoBanco();
+    if (conta == null) return null;
     // extrato lido até: o último dia que o banco trouxe, em qualquer conta (o que vier depois ainda não está no saldo do banco).
     // Contas fora do saldo também contam aqui: um pagamento que já saiu delas não pode ser descontado de novo.
     const ext = E.todas?.ext || [];
     const sync = (E.d.sync?.finalizado_em || E.d.sync?.iniciado_em || "").slice(0, 10);
     const ate = ext.reduce((m, t) => (t.data > m ? t.data : m), "") || (sync ? addDias(sync, -1) : addDias(hojeISO(), -1));
-    // saldo informado pelo usuário: vale enquanto o extrato do banco não passar do dia em que foi informado
-    const sr = E.plan?.saldo_real, manual = !!(sr && sr.data && sr.data >= ate);
-    if (banco == null && !manual) return null;
-    const ja = new Set(manual ? sr.ja || [] : []);
-    const depois = (data, chave) => !!data && (manual ? data >= sr.data && !ja.has(chave) : data > ate);
+    const depois = (data) => !!data && data > ate;
     const noExtrato = { div: new Set(ext.map((t) => t.divida_id).filter(Boolean)), fat: new Set(ext.map((t) => t.fatura_id).filter(Boolean)) };
-    const entradas = (E.todas?.receb || []).filter((r) => r.status === "recebido" && r.origem !== "pluggy" && !r.pluggy_tx_id && depois(r.data_efetiva, `r${r.id}`))
+    const entradas = (E.todas?.receb || []).filter((r) => r.status === "recebido" && r.origem !== "pluggy" && !r.pluggy_tx_id && depois(r.data_efetiva))
       .map((r) => ({ data: r.data_efetiva, desc: r.descricao, valor: valorRec(r) }));
     const pagos = [
-      ...(E.todas?.dividas || []).filter((d) => d.status === "pago" && depois(d.data_pagamento, `d${d.id}`) && !noExtrato.div.has(d.id))
+      ...(E.todas?.dividas || []).filter((d) => d.status === "pago" && depois(d.data_pagamento) && !noExtrato.div.has(d.id))
         .map((d) => ({ data: d.data_pagamento, desc: d.descricao, valor: num(d.valor), forma: d.forma_pagamento, tipo: "divida", id: d.id })),
-      ...(E.todas?.faturas || []).filter((f) => f.status === "paga" && depois(f.data_pagamento, `f${f.id}`) && !noExtrato.fat.has(f.id))
+      ...(E.todas?.faturas || []).filter((f) => f.status === "paga" && depois(f.data_pagamento) && !noExtrato.fat.has(f.id))
         .map((f) => ({ data: f.data_pagamento, desc: `Fatura ${nomeCartao(f.contas_conectadas)}`, valor: num(f.valor_manual ?? f.valor_total), forma: f.forma_pagamento, tipo: "fatura", id: f.id })),
     ].sort((a, b) => a.data.localeCompare(b.data));
     const saidas = pagos.filter((p) => !naoSaiDoSaldo(p.forma)), fora = pagos.filter((p) => naoSaiDoSaldo(p.forma));
     const totE = cent(soma(entradas, (x) => x.valor)), totS = cent(soma(saidas, (x) => x.valor));
-    const base = manual ? num(sr.valor) : banco;
-    return { banco: base, manual, sr, ate, entradas, saidas, fora, totE, totS, valor: cent(base + totE - totS), ajustado: entradas.length + saidas.length > 0 };
+    const cf = cofrinhos(), banco = cent(conta + cf.total);
+    return { banco, conta, cofrinhos: cf, ate, entradas, saidas, fora, totE, totS, valor: cent(banco + totE - totS), ajustado: entradas.length + saidas.length > 0 };
   });
 }
-/** Itens já pagos/recebidos a partir de hoje: entram no saldo que o usuário informar agora. */
-function marcadosDesde(dia) {
-  const T = E.todas || { receb: [], dividas: [], faturas: [] };
-  return [
-    ...T.receb.filter((r) => r.status === "recebido" && (r.data_efetiva || "") >= dia).map((r) => ({ k: `r${r.id}`, desc: r.descricao, valor: valorRec(r), e: true })),
-    ...T.dividas.filter((d) => d.status === "pago" && (d.data_pagamento || "") >= dia).map((d) => ({ k: `d${d.id}`, desc: d.descricao, valor: num(d.valor) })),
-    ...T.faturas.filter((f) => f.status === "paga" && (f.data_pagamento || "") >= dia).map((f) => ({ k: `f${f.id}`, desc: `Fatura ${nomeCartao(f.contas_conectadas)}`, valor: num(f.valor_total) })),
-  ];
-}
-/** Informar o saldo real que aparece no banco agora. */
-function informarSaldo() {
-  const hoje = hojeISO(), ja = marcadosDesde(hoje), sa = saldoAgora();
-  abrirFolha(`<h3>Saldo real agora</h3>
-    <p class="sub">Some o que está disponível hoje nas contas onde fica o seu dinheiro${E.d.contas.some((c) => c.fora_do_saldo) ? ` (sem ${esc(E.d.contas.filter((c) => c.fora_do_saldo).map((c) => String(c.nome || c.instituicao).trim()).join(", "))})` : ""}.</p>
-    <label>Saldo em R$<input id="sr-valor" inputmode="decimal" placeholder="${sa ? vIn(sa.valor) : "0,00"}"></label>
-    ${ja.length ? `<p class="mini">Já marcados hoje e considerados dentro deste saldo: ${ja.map((x) => `${esc(x.desc)} (${x.e ? "+" : "−"}${brl(x.valor)})`).join(", ")}.</p>` : ""}
-    <p class="mini">Daqui em diante o app soma o que você confirmar como recebido e desconta o que marcar como pago. Quando o extrato do banco chegar a uma data depois de hoje, volta a usar o saldo do banco.</p>
-    <button class="btn primario" id="f-ok">Usar este saldo</button><button class="btn" data-fechar>Cancelar</button>`);
+/** Confirmar o valor de um cofrinho (uma vez) e dizer se ele conta no saldo ou é dinheiro guardado. */
+function editarCofrinho(nome) {
+  const it = cofrinhos().itens.find((i) => i.nome === nome);
+  if (!it) return;
+  abrirFolha(`<h3>${esc(nome)}</h3>
+    <p class="sub">${it.estimado ? `Pelo extrato, tem pelo menos ${brl(it.saldo)}. Confirme o valor uma vez: depois o app acompanha sozinho pelo que você reservar e retirar.`
+      : `${brl(it.saldo)} · confirmado em ${ddmm(it.desde)}; o app soma o que você reserva e retira desde então.`}</p>
+    <label>Valor de hoje no cofrinho (opcional)<input id="cf-valor" inputmode="decimal" placeholder="${vIn(it.saldo)}"></label>
+    <label>Esse dinheiro é<select id="cf-fin"><option value="saldo" ${it.fin === "saldo" ? "selected" : ""}>Para pagar as contas (entra no saldo)</option>
+      <option value="reserva" ${it.fin !== "saldo" ? "selected" : ""}>Guardado (reserva, fora do saldo)</option></select></label>
+    <p class="mini">Os rendimentos do cofrinho não aparecem no extrato; se quiser o centavo exato, confirme o valor de novo de vez em quando.</p>
+    <button class="btn primario" id="f-ok">Salvar</button><button class="btn" data-fechar>Cancelar</button>`);
   $("#f-ok").onclick = () => {
-    const v = lerNum($("#sr-valor").value);
-    if (isNaN(v) || $("#sr-valor").value.trim() === "") return toast("Informe o saldo");
-    executar(() => salvarPlano("saldo_real", { valor: cent(v), data: hoje, em: new Date().toISOString(), ja: ja.map((x) => x.k) }), "Saldo atualizado ✔");
+    const txt = $("#cf-valor").value.trim(), v = txt ? lerNum(txt) : null;
+    if (txt && (isNaN(v) || v < 0)) return toast("Valor inválido");
+    const atual = (E.plan?.cofrinhos || {})[nome] || {};
+    const novo = { ...atual, fin: $("#cf-fin").value, ...(v != null ? { valor: cent(v), data: hojeISO() } : {}) };
+    executar(() => salvarPlano("cofrinhos", { ...(E.plan?.cofrinhos || {}), [nome]: novo }), "Cofrinho atualizado ✔");
   };
 }
 const saldoConta = () => saldoAgora()?.valor ?? saldoBanco();
@@ -617,8 +631,7 @@ function heroSaldo() {
   if (!sa) return "";
   const ag = ciclosSalario(1).agora;
   const linha = (x, sinal) => `<li><span>${dataBR(x.data).slice(0, 5)} · ${esc(x.desc)}</span><b class="num ${sinal === "+" ? "pos" : ""}">${sinal}${brl(x.valor)}</b></li>`;
-  const origem = sa.manual ? `informado por você em ${dataBR(sa.sr.data).slice(0, 5)} às ${new Date(sa.sr.em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`
-    : `banco, extrato até ${dataBR(sa.ate).slice(0, 5)}`;
+  const origem = `${sa.cofrinhos.noSaldo.length ? "conta e cofrinhos" : "banco"}, extrato até ${dataBR(sa.ate).slice(0, 5)}`;
   const nMov = sa.entradas.length + sa.saidas.length;
   return `<div class="card hero saldo-hero">
       <div class="rotulo">Saldo agora</div>
@@ -628,14 +641,13 @@ function heroSaldo() {
       <div class="kv forte"><span>${ag.sobra >= 0 ? "Sobra" : "Falta"}</span><b class="num ${ag.sobra >= 0 ? "pos" : "crit"}">${brl(Math.abs(ag.sobra))}</b></div>
       ${ag.proj.total ? `<p class="mini proj">Projeção, fora da conta: +${brl(ag.proj.total)} de contas fixas ainda não lançadas (${esc(ag.proj.lista.map((e) => e.desc).join(", "))}). Se vierem, sobra ${brl(ag.sobra - ag.proj.total)}.</p>` : ""}` : ""}
       <details class="mov-saldo"><summary>Como chegamos nesse valor</summary>
-        <ul><li><span>${sa.manual ? "Saldo informado" : "Saldo no banco"}</span><b class="num">${brl(sa.banco)}</b></li>
+        <ul><li><span>Na conta</span><b class="num">${brl(sa.conta)}</b></li>
+          ${sa.cofrinhos.noSaldo.map((c) => `<li><span>Cofrinho ${esc(c.nome)}${c.estimado ? " (mínimo, confirme em Ajustes)" : ""}</span><b class="num">${brl(c.saldo)}</b></li>`).join("")}
           ${sa.entradas.map((x) => linha(x, "+")).join("")}${sa.saidas.map((x) => linha(x, "−")).join("")}</ul>
         ${sa.fora.length ? `<p class="mini">Não mudam o saldo (pagos no cartão ou entre suas contas): ${sa.fora.map((x) => `${esc(x.desc)} ${brl(x.valor)}`).join(", ")}.</p>` : ""}
-        <p class="mini">Daqui em diante o app soma o que você confirmar como recebido e desconta o que marcar como pago.${sa.manual ? " Quando o extrato do banco chegar a uma data depois desta, volta a usar o saldo do banco." : ""}</p>
+        <p class="mini">Atualiza sozinho a cada sincronização. Até o extrato chegar, o app soma o que você confirmar como recebido e desconta o que marcar como pago.</p>
         ${ag?.contas?.length ? `<p class="mini">As contas até o próximo salário estão em "O que cada salário paga", abaixo.</p>` : ""}
       </details>
-      <div class="acoes-mini"><button class="acao" data-informarsaldo>${sa.manual ? "Atualizar saldo" : "Informar saldo real"}</button>
-        ${sa.manual ? `<button class="acao" data-saldobanco>Usar o saldo do banco</button>` : ""}</div>
     </div>`;
 }
 
@@ -914,7 +926,7 @@ function rResumo(el) {
       <div class="rc-valor num">${valor}</div>${linhas.filter(Boolean).map((l) => `<div class="rc-linha">${l}</div>`).join("")}</${alvo ? "button" : "div"}>`;
   el.innerHTML = `<div class="resumo-grade">
     ${card(sa && sa.valor < 0 ? "crit" : "", "carteira", "Saldo atual", sa ? brl(sa.valor) : "—",
-      [sa ? (sa.manual ? `informado em ${ddmm(sa.sr.data)}` : `banco, extrato até ${ddmm(sa.ate)}`) : "sem saldo do banco",
+      [sa ? (sa.cofrinhos.noSaldo.length ? `conta ${brl(sa.conta)} · cofrinhos ${brl(sa.cofrinhos.total)}${sa.cofrinhos.estimado ? "*" : ""}` : `banco`) + ` · extrato até ${ddmm(sa.ate)}` : "sem saldo do banco",
        ag && ag.total > 0 && ag.sobra != null ? `${ag.sobra >= 0 ? "sobra" : "falta"} <b class="${ag.sobra >= 0 ? "pos" : "crit"}">${brl(Math.abs(ag.sobra))}</b> depois das contas até ${ddmm(addDias(ag.ate, 1))}` : ""],
       `data-ir="painel"`)}
     ${card("", "pagar", `Contas de ${np}`, brl(contas),
@@ -1392,7 +1404,7 @@ function abrirAjustes() {
       <div class="det">${esc(stTxt)}${s?.resumo?.contas ? ` · ${s.resumo.contas} contas, ${s.resumo.transacoes_cartao} transações` : ""}</div>
       ${avisos.length ? `<details class="avisos-sync"><summary>${avisos.length} ${avisos.length === 1 ? "aviso" : "avisos"} do banco</summary>${avisos.slice(0, 6).map(esc).join("<br>")}</details>` : ""}
       <button class="btn primario" id="sincronizar">${ic("sync")} Sincronizar agora</button>
-      <p class="mini">Automático todo dia às 07h55.</p></div>
+      <p class="mini">Automático todo dia às 07h55 e às 19h20 (o Meu Pluggy atualiza os bancos uma vez por dia, perto das 18h50).</p></div>
     <div class="bloco">${cab("sino", "Notificações no Pushover")}
       <p class="mini">Resumo do dia às 10h e 16h e resumo da semana na segunda às 9h. No vencimento, um aviso por conta a cada 2h (08h às 22h) com o botão <b>Pagar no Mercado Pago</b>, até marcar como paga.</p></div>
     <div class="bloco">${cab("carteira", "Saldo agora")}
@@ -1400,8 +1412,11 @@ function abrirAjustes() {
       <ul class="lista contas-saldo">${E.d.contas.filter((c) => c.tipo === "CHECKING" && c.saldo != null).map((c) => `<li class="item"><div class="meio">
         <div class="tit">${esc(String(c.nome || c.instituicao).trim())}</div><div class="det">${c.fora_do_saldo ? "fora do saldo" : "no saldo"} · ${brl(c.saldo)} no banco</div></div>
         <button class="acao" data-forasaldo="${c.id}">${c.fora_do_saldo ? "contar" : "tirar"}</button></li>`).join("")}</ul>
-      <button class="btn" data-informarsaldo>Informar saldo real</button>
-      <p class="mini">Tire a conta cujo dinheiro já está separado. Se o saldo não bater com o banco, informe o saldo real: o app parte dele e conta o que você receber e pagar depois.</p></div>
+      ${cofrinhos().itens.length ? `<div class="det">Cofrinhos (pelo extrato):</div>
+      <ul class="lista contas-saldo">${cofrinhos().itens.map((c) => `<li class="item"><div class="meio"><div class="tit">${esc(c.nome)}</div>
+        <div class="det">${c.fin === "saldo" ? "no saldo" : "guardado"} · ${c.estimado ? `pelo menos ${brl(c.saldo)} · <b>confirme</b>` : `${brl(c.saldo)}`}</div></div>
+        <button class="acao" data-cofrinho="${esc(c.nome)}">${c.estimado ? "confirmar" : "ajustar"}</button></li>`).join("")}</ul>` : ""}
+      <p class="mini">O saldo é automático: conta corrente + cofrinhos marcados "no saldo", atualizado a cada sincronização (07h55 e 19h20). Confirme o valor de cada cofrinho uma vez; depois o app acompanha pelo que você reservar e retirar.</p></div>
     ${blocoAssistente()}
     <button class="btn perigo" id="sair">${ic("sair")} Sair (${esc(sb.sessao?.email || "")})</button>
     <button class="btn" data-fechar>Fechar</button>`);
@@ -3202,7 +3217,7 @@ const TIPOS_GUARDADO = [["CAIXINHA", "Caixinha / cofrinho"], ["POUPANCA", "Poupa
   ["FUNDO", "Fundo de investimento"], ["ACOES", "Ações / FIIs / ETFs"], ["PREVIDENCIA", "Previdência"], ["CRIPTO", "Cripto"], ["DINHEIRO", "Dinheiro guardado"], ["OUTRO", "Outro"]];
 const FINALIDADES = [["reserva", "Reserva de emergência", "res"], ["investimento", "Investimento (longo prazo)", "inv"], ["objetivo", "Objetivo (viagem, carro…)", "obj"]];
 function rotuloTipo(i) {
-  const m = { FIXED_INCOME: i.subtipo || "Renda fixa", MUTUAL_FUND: "Fundo", EQUITY: "Ações", ETF: "ETF", SECURITY: "Previdência", COE: "COE", OTHER: "Outro" };
+  const m = { COFRINHO: "Cofrinho", FIXED_INCOME: i.subtipo || "Renda fixa", MUTUAL_FUND: "Fundo", EQUITY: "Ações", ETF: "ETF", SECURITY: "Previdência", COE: "COE", OTHER: "Outro" };
   const t = m[i.tipo] || (TIPOS_GUARDADO.find(([k]) => k === i.tipo) || [])[1] || i.tipo || "";
   return String(t).replace(/_/g, " ").replace(/^TREASURY$/, "Tesouro");
 }
@@ -3213,7 +3228,9 @@ function guardado() {
     const inv = (E.todas?.inv || []).filter((i) => i.ativo !== false && num(i.saldo) > 0).map((i) => ({ ...i, chave: `i${i.id}`, origem: i.manual ? "manual" : "of" }));
     const poup = (E.d?.contas || []).filter((c) => c.subtipo === "SAVINGS_ACCOUNT" && num(c.saldo) > 0).map((c) => ({
       chave: `c${c.id}`, id: c.id, nome: "Poupança", instituicao: c.nome, tipo: "POUPANCA", saldo: num(c.saldo), finalidade: fins[`c${c.id}`] || "reserva", origem: "conta" }));
-    const itens = [...inv, ...poup].sort((a, b) => num(b.saldo) - num(a.saldo));
+    const cofs = cofrinhos().guardados.map((c) => ({ chave: `k:${c.nome}`, nome: `Cofrinho ${c.nome}`, instituicao: "Mercado Pago", tipo: "COFRINHO",
+      saldo: c.saldo, finalidade: c.fin === "saldo" ? "reserva" : c.fin, origem: "cofrinho", cofrinho: c.nome }));
+    const itens = [...inv, ...poup, ...cofs].sort((a, b) => num(b.saldo) - num(a.saldo));
     const porFin = { reserva: 0, investimento: 0, objetivo: 0 };
     for (const i of itens) porFin[i.finalidade in porFin ? i.finalidade : "reserva"] += num(i.saldo);
     for (const k in porFin) porFin[k] = cent(porFin[k]);
@@ -3277,6 +3294,7 @@ function rGuardado(el) {
 
 function editarGuardado(chave) {
   const g = guardado(), it = chave ? g.itens.find((i) => i.chave === chave) : null;
+  if (it?.origem === "cofrinho") return editarCofrinho(it.cofrinho);
   const manual = !it || it.origem === "manual";
   const finSel = (v) => `<label>Para que serve<select id="g-fin">${FINALIDADES.map(([k, t]) => `<option value="${k}" ${k === (v || "reserva") ? "selected" : ""}>${t}</option>`).join("")}</select></label>`;
   if (!manual) {
@@ -3349,15 +3367,14 @@ document.addEventListener("click", (ev) => {
     "[data-periodo],[data-sopend],[data-linha],[data-cartao],[data-voltar],[data-segcartao],[data-fatura]," +
     "[data-novocartao],[data-compra],[data-excluircompra],[data-editcompra],[data-editfatura]," +
     "[data-ir],[data-reserva],[data-metameses],[data-lanc-receb]," +
-    "[data-chatsug],[data-chatok],[data-chatnao],[data-iaajustes],[data-iaaba],[data-forasaldo],[data-informarsaldo],[data-saldobanco],#ia-salvar," +
+    "[data-chatsug],[data-chatok],[data-chatnao],[data-iaajustes],[data-iaaba],[data-forasaldo],[data-cofrinho],#ia-salvar," +
     "[data-filtrocat],[data-segplano],#pt-salvar,[data-ptparc],[data-ptcartao],[data-ptexcluir],[data-ptincluir],[data-ptfeito]");
   if (!t) return;
   if (t.dataset.chatsug) return enviarChat(t.dataset.chatsug);
   if (t.dataset.chatok) { const [i, k] = t.dataset.chatok.split(":").map(Number); t.disabled = true; return executarAcaoChat(i, k); }
   if (t.dataset.chatnao) { const [i, k] = t.dataset.chatnao.split(":").map(Number); const a = E.chat[i]?.acoes?.[k]; if (a) a.estado = "cancelado"; salvarChat(); return renderChat(); }
   if (t.dataset.iaajustes !== undefined) { ev.preventDefault(); fecharChat(); return abrirAjustes(); }
-  if (t.dataset.informarsaldo !== undefined) return informarSaldo();
-  if (t.dataset.saldobanco !== undefined) return executar(() => salvarPlano("saldo_real", null), "Usando o saldo do banco");
+  if (t.dataset.cofrinho !== undefined) return editarCofrinho(t.dataset.cofrinho);
   if (t.dataset.forasaldo) {
     const c = E.d.contas.find((x) => String(x.id) === t.dataset.forasaldo);
     if (!c) return;

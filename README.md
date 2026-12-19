@@ -16,7 +16,7 @@ sql/                             esquema e migrations do Supabase (referência)
 ```
 
 - **Banco:** Supabase (Postgres) com RLS; só e-mails em `app_usuarios` acessam.
-- **Agendamentos (pg_cron, horário de Brasília):** rotina diária 00h10 · Pluggy atualizar 07h20 e sincronizar 07h55 ·
+- **Agendamentos (pg_cron, horário de Brasília):** rotina diária 00h10 · Pluggy atualizar 07h20 e sincronizar 07h55 e 19h20 ·
   resumo 10h e 16h · cobrança de vencidos a cada 2h (08h às 22h) · resumo semanal segunda 09h07.
 - **Segredos:** `config_interna` (cron token, Pushover, Claude, Gemini) e Edge Function secrets (`PLUGGY_CLIENT_ID`,
   `PLUGGY_CLIENT_SECRET`, `PLUGGY_ITEM_IDS`). Nunca ficam no app.
