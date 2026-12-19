@@ -561,3 +561,5 @@ i.deb, .leg i.deb { background: var(--c-deb); }
 .rc-det { margin-top: 6px; font-size: 13px; }
 .rc-det summary { color: var(--pri); cursor: pointer; font-weight: 600; }
 .rc-det .kv { font-size: 13px; }
+.card.onde .grupo-inst + .grupo-inst { margin-top: 10px; }
+.card.onde .item[data-cofrinho] { cursor: pointer; }
