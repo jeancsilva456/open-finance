@@ -563,3 +563,7 @@ i.deb, .leg i.deb { background: var(--c-deb); }
 .rc-det .kv { font-size: 13px; }
 .card.onde .grupo-inst + .grupo-inst { margin-top: 10px; }
 .card.onde .item[data-cofrinho] { cursor: pointer; }
+.aviso-limite { display: flex; gap: 8px; align-items: center; margin-top: 10px; padding: 8px 10px; border-radius: 10px;
+  background: var(--fundo2, rgba(0,0,0,.04)); font-size: 13px; color: var(--sub); cursor: pointer; }
+.aviso-limite svg { width: 16px; height: 16px; flex: none; }
+.aviso-limite.alerta { color: var(--crit, #b42318); background: rgba(180,35,24,.08); }

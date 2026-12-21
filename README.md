@@ -28,7 +28,7 @@ sql/                             esquema e migrations do Supabase (referência)
 | **Resumo** | saldo atual, contas do próximo mês, salário do próximo mês e dinheiro guardado |
 | **Início** | saldo agora (banco ou informado + o que foi recebido/pago depois), a pagar em 7 dias, o que cada salário paga, gastos do mês e cartões |
 | **Contas** | contas e faturas por mês (anteriores, mês, futuros) e recebimentos |
-| **Cartões** | qual cartão usar hoje, melhor dia de compra, limite, faturas, lançamentos, parcelados, cartões manuais |
+| **Cartões** | qual cartão usar hoje, melhor dia de compra, limite com aviso no celular (quando sobrar menos de X, padrão 20%; checado após cada sincronização), faturas, lançamentos, parcelados, cartões manuais |
 | **Salário** | cálculo do mês, o que o salário paga, programação dos próximos meses |
 | **Plano** | resumo (saúde, 6 meses, sugestões) · guardar (reserva e aplicações) · quitar dívidas · usar cartão |
 | **+** | lançar dívida/conta ou recebimento |

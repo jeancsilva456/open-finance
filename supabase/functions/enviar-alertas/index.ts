@@ -80,6 +80,32 @@ async function orcamentoMes(db: SupabaseClient, comp: string) {
   return cats.map(([cat, v]) => ({ cat, limite: N(v), gasto: pc[cat] ?? 0, fr: (pc[cat] ?? 0) / N(v) })).sort((a, b) => b.fr - a.fr);
 }
 
+/** Cartões com o limite perto do fim. Aviso quando o disponível fica abaixo do valor escolhido no app
+ *  (planejamento.alertas_limite[id]; padrão: 20% do limite) e outro, urgente, abaixo de 40% desse valor.
+ *  Quando o disponível volta para cima do valor, o aviso é rearmado. */
+async function limitesCartao(db: SupabaseClient, contas: Json[]): Promise<Alerta[]> {
+  const comp = hojeSP().slice(0, 7);
+  const cfg = (await db.from("planejamento").select("valor").eq("chave", "alertas_limite").maybeSingle()).data?.valor ?? {};
+  const out: Alerta[] = [];
+  for (const c of contas.filter((x: Json) => x.tipo === "CREDIT_CARD" && N(x.limite_total) > 1 && x.limite_disponivel != null)) {
+    const lt = N(c.limite_total), ld = N(c.limite_disponivel);
+    const alvo = cfg[c.id] != null ? N(cfg[c.id]) : Math.round(lt * (1 - LIM_CARTAO));
+    if (!(alvo > 0)) continue;
+    const urg = Math.round(alvo * 0.4), uso = (lt - ld) / lt;
+    const quando = c.ultima_sincronizacao ? ` Dados do banco de ${ddmm(String(c.ultima_sincronizacao).slice(0, 10))}.` : "";
+    if (ld > alvo) {
+      await db.from("historico_alertas").delete().like("chave_dedup", `LIMCART:${c.id}:%`);
+      continue;
+    }
+    const n = ld <= urg ? 2 : 1;
+    out.push({ tipo: "LIMITE_CARTAO", chaves: [`LIMCART:${c.id}:${n}`], comp, prioridade: n === 2 ? 4 : 3, tags: ["credit_card"],
+      titulo: n === 2 ? `🚨 ${nomeCartao(c)}: limite quase no fim, restam ${brl(ld)}` : `💳 ${nomeCartao(c)}: restam ${brl(ld)} de limite`,
+      msg: `Usado ${pct(uso)} de ${brl(lt)}. Aviso configurado para quando sobrar menos de ${brl(alvo)}.` +
+        (n === 2 ? " Pare de usar este cartão até pagar a fatura." : " Segure novas compras neste cartão.") + quando });
+  }
+  return out;
+}
+
 async function avaliar(db: SupabaseClient): Promise<Alerta[]> {
   const hoje = hojeSP(), amanha = addDias(hoje, 1), comp = hoje.slice(0, 7), lim = addDias(hoje, DIAS), mes = mesNome(comp);
   const alertas: Alerta[] = [];
@@ -122,7 +148,7 @@ async function avaliar(db: SupabaseClient): Promise<Alerta[]> {
       .eq("status", "pendente").gte("data_vencimento", amanha).lte("data_vencimento", lim)),
     chk(db.from("faturas_cartao").select("id,competencia,valor_total,data_vencimento,contas_conectadas(nome,instituicao)")
       .in("status", ["aberta", "fechada"]).gte("data_vencimento", amanha).lte("data_vencimento", lim)),
-    chk(db.from("contas_conectadas").select("id,nome,instituicao,tipo,saldo,limite_total,limite_disponivel,manual")),
+    chk(db.from("contas_conectadas").select("id,nome,instituicao,tipo,saldo,limite_total,limite_disponivel,manual,ultima_sincronizacao")),
   ]);
   const venc = [
     ...divV.map((d: Json) => ({ chave: `VENC:divida:${d.id}:${d.data_vencimento}`, comp: d.competencia, v: d.data_vencimento,
@@ -144,15 +170,8 @@ async function avaliar(db: SupabaseClient): Promise<Alerta[]> {
 
   // 3) atrasos: cobertos pela cobrança a cada 2h (modo "cobranca")
 
-  // 4) cartões perto do limite
-  for (const c of contas.filter((x: Json) => x.tipo === "CREDIT_CARD" && N(x.limite_total) > 0 && x.limite_disponivel != null)) {
-    const uso = (N(c.limite_total) - N(c.limite_disponivel)) / N(c.limite_total);
-    if (uso >= LIM_CARTAO) {
-      alertas.push({ tipo: "LIMITE_CARTAO", chaves: [`LIMCART:${c.id}:${comp}`], comp, prioridade: 3, tags: ["credit_card"],
-        titulo: `${nomeCartao(c)}: ${pct(uso)} do limite usado`,
-        msg: `Disponível ${brl(c.limite_disponivel)} de ${brl(c.limite_total)}. Segure novas compras neste cartão.` });
-    }
-  }
+  // 4) cartões perto do fim do limite
+  alertas.push(...await limitesCartao(db, contas));
   // 5) orçamento por categoria: 80% ou mais do limite do mês
   const orc = (await orcamentoMes(db, comp)).filter((o) => o.fr >= 0.8);
   if (orc.length) {
@@ -311,6 +330,23 @@ Deno.serve(async (req: Request) => {
       const enviados: string[] = [], falhas: string[] = [];
       for (const m of msgs) {
         try { await enviarPush(db, m); enviados.push(m.titulo); } catch (e: any) { falhas.push(`${m.titulo}: ${e.message}`); }
+      }
+      return resp(falhas.length && !enviados.length ? 502 : 200, { enviados: enviados.length, alertas: enviados, falhas });
+    }
+
+    // Logo depois de cada sincronização: avisa na hora quando um cartão passa do ponto (uma vez por nível)
+    if (corpo.modo === "limites") {
+      const contas = await chk(db.from("contas_conectadas").select("id,nome,instituicao,tipo,limite_total,limite_disponivel,ultima_sincronizacao"));
+      const al = await limitesCartao(db, contas), chaves = al.flatMap((a) => a.chaves);
+      const ja = new Set(chaves.length ? (await chk(db.from("historico_alertas").select("chave_dedup").in("chave_dedup", chaves))).map((h: Json) => h.chave_dedup) : []);
+      const novos = al.filter((a) => a.chaves.some((k) => !ja.has(k)));
+      if (corpo.simular) return resp(200, { simulacao: al.map((a) => ({ tipo: a.tipo, titulo: a.titulo, msg: a.msg })), novos: novos.length });
+      const enviados: string[] = [], falhas: string[] = [];
+      for (const a of novos) {
+        try {
+          await enviarPush(db, a); enviados.push(a.titulo);
+          await db.from("historico_alertas").insert(a.chaves.map((k) => ({ competencia: a.comp, tipo_alerta: a.tipo, chave_dedup: k, canais: "push", mensagem: a.titulo })));
+        } catch (e: any) { falhas.push(`${a.titulo}: ${e.message}`); }
       }
       return resp(falhas.length && !enviados.length ? 502 : 200, { enviados: enviados.length, alertas: enviados, falhas });
     }

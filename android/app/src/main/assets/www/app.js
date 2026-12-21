@@ -557,9 +557,9 @@ const saldoBanco = () => {
 /** Pagamento que não tira dinheiro das contas correntes: no cartão (sai na fatura) ou entre as próprias contas. */
 const naoSaiDoSaldo = (forma) => /cart[aã]o|transfer/i.test(forma || "");
 const nomeCofrinho = (n) => (/^cofrinho/i.test(n) ? n : `Cofrinho ${n}`);
-/** Cofrinhos (Mercado Pago). O saldo que o banco manda já inclui os cofrinhos; o extrato mostra cada reserva/retirada
- *  ("Dinheiro reservado/retirado <cofrinho>"). Com o valor informado uma vez, o app acompanha pelo que mexer depois;
- *  sem ele, o valor do cofrinho é desconhecido (só se sabe o total da conta). */
+/** Cofrinhos (Mercado Pago "Dinheiro reservado/retirado <nome>", PicPay "Aporte/Resgate na carteira <nome>").
+ *  O saldo da conta que o banco manda NÃO inclui os cofrinhos: reservar tira da conta. Com o valor de partida
+ *  (planejamento.cofrinhos), o app soma o que entrou e saiu depois pelo extrato. fin: saldo | reserva | garantia (do limite do cartão). */
 function cofrinhos() {
   return memo("cofrinhos", () => {
     const cfg = E.plan?.cofrinhos || {}, por = new Map();
@@ -574,12 +574,12 @@ function cofrinhos() {
         foraConta: fora.has(conta_id) };
     }).sort((a, b) => (b.saldo ?? -1) - (a.saldo ?? -1));
     const daConta = (id) => itens.filter((i) => i.conta_id === id);
-    const guardados = itens.filter((i) => i.fin !== "saldo" && i.conhecido);
-    return { itens, daConta, guardados, guardadoNoSaldo: cent(soma(guardados.filter((i) => !i.foraConta), (i) => i.saldo)),
-      faltam: itens.filter((i) => !i.conhecido).length };
+    const guardados = itens.filter((i) => i.fin === "reserva" && i.conhecido);
+    const noSaldo = itens.filter((i) => i.fin === "saldo" && i.conhecido && !i.foraConta);
+    return { itens, daConta, guardados, noSaldo, total: cent(soma(noSaldo, (i) => i.saldo)), faltam: itens.filter((i) => !i.conhecido).length };
   });
 }
-/** Saldo agora, automático: contas correntes no saldo (o Mercado Pago já inclui os cofrinhos), menos os cofrinhos marcados como guardado,
+/** Saldo agora, automático: contas correntes no saldo + cofrinhos marcados "no saldo",
  *  como o banco informou até o último dia lido do extrato,
  *  mais o que foi confirmado como recebido e menos o que foi marcado como pago depois disso. */
 function saldoAgora() {
@@ -603,7 +603,7 @@ function saldoAgora() {
     ].sort((a, b) => a.data.localeCompare(b.data));
     const saidas = pagos.filter((p) => !naoSaiDoSaldo(p.forma)), fora = pagos.filter((p) => naoSaiDoSaldo(p.forma));
     const totE = cent(soma(entradas, (x) => x.valor)), totS = cent(soma(saidas, (x) => x.valor));
-    const cf = cofrinhos(), banco = cent(conta - cf.guardadoNoSaldo);
+    const cf = cofrinhos(), banco = cent(conta + cf.total);
     return { banco, conta, cofrinhos: cf, ate, entradas, saidas, fora, totE, totS, valor: cent(banco + totE - totS), ajustado: entradas.length + saidas.length > 0 };
   });
 }
@@ -612,11 +612,12 @@ function editarCofrinho(nome) {
   const it = cofrinhos().itens.find((i) => i.nome === nome);
   if (!it) return;
   abrirFolha(`<h3>${esc(nome)}</h3>
-    <p class="sub">${!it.conhecido ? `O Open Finance não informa quanto tem em cada cofrinho, só o total da conta. Informe o valor de hoje uma vez: depois o app acompanha sozinho pelo que você reservar e retirar.`
+    <p class="sub">${!it.conhecido ? `O Open Finance não informa quanto tem em cada cofrinho. Informe o valor de hoje uma vez: depois o app acompanha sozinho pelo que você reservar e retirar.`
       : `${brl(it.saldo)} · informado em ${ddmm(it.desde)}; o app soma o que você reserva e retira desde então.`}</p>
     <label>Valor de hoje no cofrinho${it.conhecido ? " (opcional)" : ""}<input id="cf-valor" inputmode="decimal" placeholder="${it.conhecido ? vIn(it.saldo) : "0,00"}"></label>
     <label>Esse dinheiro é<select id="cf-fin"><option value="saldo" ${it.fin === "saldo" ? "selected" : ""}>Para pagar as contas (entra no saldo)</option>
-      <option value="reserva" ${it.fin !== "saldo" ? "selected" : ""}>Guardado (reserva, fora do saldo)</option></select></label>
+      <option value="reserva" ${it.fin === "reserva" ? "selected" : ""}>Guardado (reserva, fora do saldo)</option>
+      <option value="garantia" ${it.fin === "garantia" ? "selected" : ""}>Garantia do limite do cartão (fora do saldo)</option></select></label>
     <p class="mini">Confirme depois da sincronização das 19h20 e antes de mexer de novo nos cofrinhos naquele dia: assim o valor bate com o extrato que o banco mandou. Os rendimentos do cofrinho não aparecem no extrato; se quiser o centavo exato, confirme de novo de vez em quando.</p>
     <button class="btn primario" id="f-ok">Salvar</button><button class="btn" data-fechar>Cancelar</button>`);
   $("#f-ok").onclick = () => {
@@ -646,8 +647,8 @@ function heroSaldo() {
       <div class="kv forte"><span>${ag.sobra >= 0 ? "Sobra" : "Falta"}</span><b class="num ${ag.sobra >= 0 ? "pos" : "crit"}">${brl(Math.abs(ag.sobra))}</b></div>
       ${ag.proj.total ? `<p class="mini proj">Projeção, fora da conta: +${brl(ag.proj.total)} de contas fixas ainda não lançadas (${esc(ag.proj.lista.map((e) => e.desc).join(", "))}). Se vierem, sobra ${brl(ag.sobra - ag.proj.total)}.</p>` : ""}` : ""}
       <details class="mov-saldo"><summary>Como chegamos nesse valor</summary>
-        <ul><li><span>No banco (conta + cofrinhos)</span><b class="num">${brl(sa.conta)}</b></li>
-          ${sa.cofrinhos.guardadoNoSaldo ? `<li><span>Cofrinhos guardados (fora do saldo)</span><b class="num">−${brl(sa.cofrinhos.guardadoNoSaldo)}</b></li>` : ""}
+        <ul><li><span>Na conta</span><b class="num">${brl(sa.conta)}</b></li>
+          ${sa.cofrinhos.noSaldo.map((c) => `<li><span>${esc(nomeCofrinho(c.nome))}</span><b class="num">${brl(c.saldo)}</b></li>`).join("")}
           ${sa.entradas.map((x) => linha(x, "+")).join("")}${sa.saidas.map((x) => linha(x, "−")).join("")}</ul>
         ${sa.fora.length ? `<p class="mini">Não mudam o saldo (pagos no cartão ou entre suas contas): ${sa.fora.map((x) => `${esc(x.desc)} ${brl(x.valor)}`).join(", ")}.</p>` : ""}
         <p class="mini">Atualiza sozinho a cada sincronização. Até o extrato chegar, o app soma o que você confirmar como recebido e desconta o que marcar como pago.</p>
@@ -928,12 +929,11 @@ function ondeEsta() {
     const NOMES = [[/mercado ?pago/i, "Mercado Pago"], [/picpay/i, "PicPay"], [/ita[uú]/i, "Itaú"], [/santander/i, "Santander"], [/caixa/i, "Caixa"], [/nubank|nu pagamentos/i, "Nubank"]];
     const nomeInst = (t) => (NOMES.find(([re]) => re.test(t || "")) || [])[1] || String(t || "Outros").trim();
     const instDe = (c) => nomeInst(`${c.nome || ""} ${c.instituicao || ""}`);
-    for (const c of E.d.contas.filter((x) => x.tipo === "CHECKING" && x.subtipo !== "SAVINGS_ACCOUNT" && x.saldo != null && (num(x.saldo) !== 0 || !x.fora_do_saldo))) {
-      const ks = cf.daConta(c.id), sabidos = cent(soma(ks.filter((k) => k.conhecido), (k) => k.saldo)), faltam = ks.some((k) => !k.conhecido);
-      add(instDe(c), { nome: ks.length ? (faltam ? "Conta + cofrinhos sem valor informado" : "Conta (fora dos cofrinhos)") : "Conta",
-        valor: cent(num(c.saldo) - sabidos), st: c.fora_do_saldo ? "fora" : "saldo", ord: 0 });
-      for (const k of ks)
-        add(instDe(c), { nome: nomeCofrinho(k.nome), valor: k.saldo, st: c.fora_do_saldo ? "fora" : k.fin === "saldo" ? "saldo" : "guardado", falta: !k.conhecido, cofrinho: k.nome, ord: 1 });
+    for (const c of E.d.contas.filter((x) => x.tipo === "CHECKING" && x.subtipo !== "SAVINGS_ACCOUNT" && x.saldo != null && (num(x.saldo) !== 0 || !x.fora_do_saldo || cf.daConta(x.id).length))) {
+      add(instDe(c), { nome: "Conta", valor: num(c.saldo), st: c.fora_do_saldo ? "fora" : "saldo", ord: 0 });
+      for (const k of cf.daConta(c.id))
+        add(instDe(c), { nome: nomeCofrinho(k.nome), valor: k.saldo, falta: !k.conhecido, cofrinho: k.nome, ord: 1,
+          st: k.fin === "garantia" ? "garantia" : k.fin === "reserva" ? "guardado" : c.fora_do_saldo ? "fora" : "saldo" });
     }
     for (const g of guardado().itens.filter((i) => i.origem !== "cofrinho"))
       add(nomeInst(g.instituicao),
@@ -941,14 +941,15 @@ function ondeEsta() {
     const lista = [...grupos.entries()].map(([inst, ls]) => ({ inst, linhas: ls.sort((a, b) => a.ord - b.ord || b.valor - a.valor),
       total: cent(soma(ls, (l) => l.valor ?? 0)) })).sort((a, b) => b.total - a.total);
     const tot = (st) => cent(soma(lista.flatMap((g) => g.linhas).filter((l) => l.st === st), (l) => l.valor ?? 0));
-    return { lista, noSaldo: tot("saldo"), guardado: tot("guardado"), fora: tot("fora"), ate: sa?.ate, ajuste: sa ? cent(sa.totE - sa.totS) : 0,
+    return { lista, noSaldo: tot("saldo"), guardado: tot("guardado"), garantia: tot("garantia"), fora: tot("fora"), ate: sa?.ate, ajuste: sa ? cent(sa.totE - sa.totS) : 0,
       sync: E.d.sync?.finalizado_em || E.d.sync?.iniciado_em || null };
   });
 }
 function cardOndeEsta() {
   const o = ondeEsta();
   if (!o.lista.length) return "";
-  const pill = { saldo: `<span class="pill pago">no saldo</span>`, guardado: `<span class="pill previsto">guardado</span>`, fora: `<span class="pill">fora do saldo</span>` };
+  const pill = { saldo: `<span class="pill pago">no saldo</span>`, guardado: `<span class="pill previsto">guardado</span>`, fora: `<span class="pill">fora do saldo</span>`,
+    garantia: `<span class="pill previsto">garantia do limite do cartão</span>` };
   return `<div class="card onde">${cab("banco", "Onde está o seu dinheiro")}
     ${o.lista.map((g) => `<div class="grupo-inst"><div class="gi-cab">${avatar({ nome: g.inst, instituicao: g.inst }, true)}<span>${esc(g.inst)}</span><b class="num">${brl(g.total)}</b></div>
       <ul class="lista">${g.linhas.map((l) => `<li class="item" ${l.cofrinho ? `data-cofrinho="${esc(l.cofrinho)}"` : ""}><div class="meio"><div class="tit">${esc(l.nome)}</div>
@@ -957,7 +958,8 @@ function cardOndeEsta() {
     <div class="kv forte"><span>Entra no saldo</span><b class="num">${brl(o.noSaldo)}</b></div>
     ${o.ajuste ? `<div class="kv"><span>Pagamentos/recebimentos marcados depois do extrato</span><b class="num">${o.ajuste > 0 ? "+" : "−"}${brl(Math.abs(o.ajuste))}</b></div>` : ""}
     <div class="kv"><span>Guardado</span><b class="num pos">${brl(o.guardado)}</b></div>
-    <p class="mini">Valores do Open Finance: extrato até ${o.ate ? ddmm(o.ate) : "—"}${o.sync ? `, sincronizado em ${dataBR(o.sync.slice(0, 10)).slice(0, 5)} às ${new Date(o.sync).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` : ""}. O Mercado Pago e o PicPay mandam os dados uma vez por dia (perto das 18h50): o que você mexer depois disso aparece na sincronização das 19h20 do dia seguinte. O saldo do Mercado Pago já inclui os cofrinhos; o Open Finance não diz quanto tem em cada um. Informe o valor de cada cofrinho uma vez e o app acompanha pelo que você reservar e retirar.</p>
+    ${o.garantia ? `<div class="kv"><span>Garantia de limite de cartão</span><b class="num">${brl(o.garantia)}</b></div>` : ""}
+    <p class="mini">Valores do Open Finance: extrato até ${o.ate ? ddmm(o.ate) : "—"}${o.sync ? `, sincronizado em ${dataBR(o.sync.slice(0, 10)).slice(0, 5)} às ${new Date(o.sync).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` : ""}. O Mercado Pago e o PicPay mandam os dados uma vez por dia (perto das 18h50): o que você mexer depois disso aparece na sincronização das 19h20 do dia seguinte. O Open Finance não informa o saldo dos cofrinhos: o app parte do valor de cada um e soma o que você reserva e retira pelo extrato. Toque num cofrinho para ajustar.</p>
   </div>`;
 }
 
@@ -972,7 +974,7 @@ function rResumo(el) {
       <div class="rc-valor num">${valor}</div>${linhas.filter(Boolean).map((l) => `<div class="rc-linha">${l}</div>`).join("")}</${alvo ? "button" : "div"}>`;
   el.innerHTML = `<div class="resumo-grade">
     ${card(sa && sa.valor < 0 ? "crit" : "", "carteira", "Saldo atual", sa ? brl(sa.valor) : "—",
-      [sa ? `banco, extrato até ${ddmm(sa.ate)}${sa.cofrinhos.guardadoNoSaldo ? ` · sem ${brl(sa.cofrinhos.guardadoNoSaldo)} guardados` : ""}` : "sem saldo do banco",
+      [sa ? `${sa.cofrinhos.noSaldo.length ? `conta ${brl(sa.conta)} · cofrinhos ${brl(sa.cofrinhos.total)}` : "banco"} · extrato até ${ddmm(sa.ate)}` : "sem saldo do banco",
        ag && ag.total > 0 && ag.sobra != null ? `${ag.sobra >= 0 ? "sobra" : "falta"} <b class="${ag.sobra >= 0 ? "pos" : "crit"}">${brl(Math.abs(ag.sobra))}</b> depois das contas até ${ddmm(addDias(ag.ate, 1))}` : ""],
       `data-rolar=".onde"`)}
     ${card("", "pagar", `Contas de ${np}`, brl(contas),
@@ -1461,9 +1463,9 @@ function abrirAjustes() {
         <button class="acao" data-forasaldo="${c.id}">${c.fora_do_saldo ? "contar" : "tirar"}</button></li>`).join("")}</ul>
       ${cofrinhos().itens.length ? `<div class="det">Cofrinhos (pelo extrato):</div>
       <ul class="lista contas-saldo">${cofrinhos().itens.map((c) => `<li class="item"><div class="meio"><div class="tit">${esc(c.nome)}</div>
-        <div class="det">${c.fin === "saldo" ? "no saldo" : "guardado"} · ${c.conhecido ? brl(c.saldo) : `<b>valor não informado</b>`}</div></div>
+        <div class="det">${{ saldo: "no saldo", reserva: "guardado", garantia: "garantia do cartão" }[c.fin] || c.fin} · ${c.conhecido ? brl(c.saldo) : `<b>valor não informado</b>`}</div></div>
         <button class="acao" data-cofrinho="${esc(c.nome)}">${c.conhecido ? "ajustar" : "informar"}</button></li>`).join("")}</ul>` : ""}
-      <p class="mini">O saldo é automático, pelo que o banco informa a cada sincronização (07h55 e 19h20); no Mercado Pago ele já inclui os cofrinhos. Informe o valor de cada cofrinho uma vez para ver a divisão; os marcados como guardado saem do saldo.</p></div>
+      <p class="mini">O saldo é automático: conta + cofrinhos marcados "no saldo", pelo que o banco informa a cada sincronização (07h55 e 19h20). Os cofrinhos são acompanhados pelo extrato a partir do valor de partida.</p></div>
     ${blocoAssistente()}
     <button class="btn perigo" id="sair">${ic("sair")} Sair (${esc(sb.sessao?.email || "")})</button>
     <button class="btn" data-fechar>Fechar</button>`);
@@ -1471,6 +1473,30 @@ function abrirAjustes() {
 
 /** Linha "melhor dia de compra" de um cartão. */
 const ddmmS = (iso) => `${dataBR(iso).slice(0, 5)} (${["dom", "seg", "ter", "qua", "qui", "sex", "sáb"][new Date(iso + "T12:00:00").getDay()]})`;
+/** Aviso de limite (Pushover): quando o disponível ficar abaixo deste valor. Padrão: 20% do limite. */
+const avisoLimite = (c) => { const v = (E.plan?.alertas_limite || {})[c.id]; return v != null ? num(v) : c.total ? Math.round(num(c.total) * 0.2) : null; };
+function htmlAvisoLimite(c) {
+  const v = avisoLimite(c);
+  if (c.total == null || v == null) return "";
+  const n = c.disp != null && c.disp <= v * 0.4 ? 2 : c.disp != null && c.disp <= v ? 1 : 0;
+  return `<div class="aviso-limite ${n ? "alerta" : ""}" data-avisolimite="${c.id}">${ic("sino")}
+    <span>${n === 2 ? "Limite quase no fim" : n === 1 ? "Abaixo do aviso" : "Aviso"} quando sobrar menos de <b>${brl(v)}</b> · alterar</span></div>`;
+}
+function editarAvisoLimite(id) {
+  const c = cartoes().find((x) => x.id === +id);
+  if (!c) return;
+  const v = avisoLimite(c);
+  abrirFolha(`<h3>Aviso de limite · ${esc(c.nomeExib)}</h3>
+    <p class="sub">Limite ${brl(c.total)} · disponível agora ${brl(c.disp)}. Você recebe um aviso no celular quando o disponível ficar abaixo do valor, e outro, urgente, abaixo de ${brl(Math.round(v * 0.4))}.</p>
+    <label>Avisar quando sobrar menos de<input id="al-valor" inputmode="decimal" value="${vIn(v)}"></label>
+    <p class="mini">O banco manda o limite uma vez por dia (o app confere às 08h05 e às 19h35). Compras feitas depois disso entram no próximo aviso.</p>
+    <button class="btn primario" id="f-ok">Salvar</button><button class="btn" data-fechar>Cancelar</button>`);
+  $("#f-ok").onclick = () => {
+    const x = lerNum($("#al-valor").value);
+    if (isNaN(x) || x < 0) return toast("Valor inválido");
+    executar(() => salvarPlano("alertas_limite", { ...(E.plan?.alertas_limite || {}), [c.id]: cent(x) }), "Aviso de limite salvo ✔");
+  };
+}
 function htmlMelhorDia(c) {
   const md = melhorDiaCompra(c);
   if (!md) return `<div class="melhor-dia"><span class="md-ic">${ic("calendario")}</span><div class="meio"><div class="tit">Melhor dia de compra: —</div>
@@ -1525,6 +1551,7 @@ function rCartoes(el) {
         <div class="mini">Pagamento mínimo<b class="num">${c.pagamento_minimo != null ? brl(c.pagamento_minimo) : "—"}</b></div>
       </div>
       ${alto ? `<div class="aviso alerta">Acima de ${pct(LIMIAR_CARTAO)} do limite: segure novas compras neste cartão.</div>` : ""}`}
+      ${htmlAvisoLimite(c)}
       ${htmlMelhorDia(c)}
       <ul class="lista" style="margin-top:12px">${fat.map((f) => `
         <li class="item"><div class="meio"><div class="tit">Fatura de ${compTitulo(E.comp)}</div>
@@ -1566,6 +1593,7 @@ function rCartaoDetalhe(el) {
       ${c.total != null ? `<div class="grade3"><div class="mini">Disponível<b class="num">${brl(c.disp)}</b></div>
         <div class="mini">Usado<b class="num">${brl(c.usado)}</b></div><div class="mini">Limite<b class="num">${brl(c.total)}</b></div></div>
         ${barra(c.uso, LIMIAR_CARTAO)}` : ""}
+      ${htmlAvisoLimite(c)}
       ${htmlMelhorDia(c)}</div>
     <div class="seg"><button data-segcartao="faturas" class="${seg === "faturas" ? "ativo" : ""}">Lançamentos</button>
       <button data-segcartao="parcelados" class="${seg === "parcelados" ? "ativo" : ""}">Parcelados (${parcs.filter((p) => p.restantes > 0).length})</button></div>
@@ -3276,7 +3304,7 @@ function guardado() {
     const poup = (E.d?.contas || []).filter((c) => c.subtipo === "SAVINGS_ACCOUNT" && num(c.saldo) > 0).map((c) => ({
       chave: `c${c.id}`, id: c.id, nome: "Poupança", instituicao: c.nome, tipo: "POUPANCA", saldo: num(c.saldo), finalidade: fins[`c${c.id}`] || "reserva", origem: "conta" }));
     const cofs = cofrinhos().guardados.map((c) => ({ chave: `k:${c.nome}`, nome: nomeCofrinho(c.nome), instituicao: "Mercado Pago", tipo: "COFRINHO",
-      saldo: c.saldo, finalidade: c.fin === "saldo" ? "reserva" : c.fin, origem: "cofrinho", cofrinho: c.nome }));
+      saldo: c.saldo, finalidade: "reserva", origem: "cofrinho", cofrinho: c.nome }));
     const itens = [...inv, ...poup, ...cofs].sort((a, b) => num(b.saldo) - num(a.saldo));
     const porFin = { reserva: 0, investimento: 0, objetivo: 0 };
     for (const i of itens) porFin[i.finalidade in porFin ? i.finalidade : "reserva"] += num(i.saldo);
@@ -3414,7 +3442,7 @@ document.addEventListener("click", (ev) => {
     "[data-periodo],[data-sopend],[data-linha],[data-cartao],[data-voltar],[data-segcartao],[data-fatura]," +
     "[data-novocartao],[data-compra],[data-excluircompra],[data-editcompra],[data-editfatura]," +
     "[data-ir],[data-rolar],[data-reserva],[data-metameses],[data-lanc-receb]," +
-    "[data-chatsug],[data-chatok],[data-chatnao],[data-iaajustes],[data-iaaba],[data-forasaldo],[data-cofrinho],#ia-salvar," +
+    "[data-chatsug],[data-chatok],[data-chatnao],[data-iaajustes],[data-iaaba],[data-forasaldo],[data-cofrinho],[data-avisolimite],#ia-salvar," +
     "[data-filtrocat],[data-segplano],#pt-salvar,[data-ptparc],[data-ptcartao],[data-ptexcluir],[data-ptincluir],[data-ptfeito]");
   if (!t) return;
   if (t.dataset.chatsug) return enviarChat(t.dataset.chatsug);
@@ -3422,6 +3450,7 @@ document.addEventListener("click", (ev) => {
   if (t.dataset.chatnao) { const [i, k] = t.dataset.chatnao.split(":").map(Number); const a = E.chat[i]?.acoes?.[k]; if (a) a.estado = "cancelado"; salvarChat(); return renderChat(); }
   if (t.dataset.iaajustes !== undefined) { ev.preventDefault(); fecharChat(); return abrirAjustes(); }
   if (t.dataset.cofrinho !== undefined) return editarCofrinho(t.dataset.cofrinho);
+  if (t.dataset.avisolimite) return editarAvisoLimite(t.dataset.avisolimite);
   if (t.dataset.forasaldo) {
     const c = E.d.contas.find((x) => String(x.id) === t.dataset.forasaldo);
     if (!c) return;
